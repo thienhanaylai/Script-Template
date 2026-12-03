@@ -1,10 +1,7 @@
 # OpenClaw + Node.js — Linux Quick Installer
 
-Script tự động hóa các bước:
-
-1. **B1:** Khởi tạo, đo thời gian và ghi toàn bộ output vào log.
-2. **B2:** Cài Node.js LTS được OpenClaw hỗ trợ và cài OpenClaw bằng installer chính thức.
-3. **B3:** Kiểm tra phiên bản, in kết quả; nếu lỗi sẽ hiện bước lỗi, mã thoát và đường dẫn log.
+Script tự động chuẩn bị hệ thống, cài Node.js LTS và OpenClaw, sau đó kiểm tra
+kết quả. Thời gian của từng bước được đo và ghi vào log tự động.
 
 Mặc định script chỉ cài `openclaw@latest` theo phương thức npm và **không chạy
 onboarding**. Vì vậy quá trình cài đặt không hiện màn hình chọn provider/model,
@@ -122,6 +119,7 @@ Cuối mỗi lần chạy, script luôn in:
 - Trạng thái
 - Phiên bản Node.js, npm và OpenClaw
 - Tổng thời gian
+- Thời gian từng bước trong log
 - Bước lỗi và lệnh lỗi (nếu có)
 - Đường dẫn file log
 

@@ -565,7 +565,7 @@ print_summary() {
   fi
 
   printf '\n'
-  printf '%s\n' '================ B3: KẾT QUẢ CÀI ĐẶT ================'
+  printf '%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'Node.js    : %s\n' "$node_result"
@@ -632,7 +632,7 @@ main() {
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
   trap on_exit EXIT
 
-  log "INFO" "B1: Khởi tạo script, đo thời gian và ghi log."
+  log "INFO" "Khởi tạo trình cài đặt và ghi log."
   log "INFO" "Hệ điều hành: $(os_name)"
   log "INFO" "Kiến trúc: $(uname -m)"
   log "INFO" "OpenClaw yêu cầu: ${OPENCLAW_VERSION}"
@@ -645,17 +645,17 @@ main() {
     log "WARN" "Script đang chạy bằng root; OpenClaw sẽ được cài cho tài khoản root."
   fi
 
-  run_step "B2.1 - Chuẩn bị curl/HTTPS" install_curl
-  run_step "B2.2 - Kiểm tra bản vá bảo mật Node.js" ensure_secure_node
-  run_step "B2.3 - Tải installer OpenClaw chính thức" download_installer
-  run_step "B2.4 - Cài Node.js LTS và OpenClaw" install_openclaw
+  run_step "Chuẩn bị curl/HTTPS" install_curl
+  run_step "Kiểm tra bản vá bảo mật Node.js" ensure_secure_node
+  run_step "Tải installer OpenClaw chính thức" download_installer
+  run_step "Cài Node.js LTS và OpenClaw" install_openclaw
 
   if [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
     refresh_path
-    run_step "B3.1 - Kiểm tra Node.js" verify_node
-    run_step "B3.2 - Kiểm tra OpenClaw" verify_openclaw
+    run_step "Kiểm tra Node.js" verify_node
+    run_step "Kiểm tra OpenClaw" verify_openclaw
     if [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
-      run_step "B3.3 - Onboarding và cài Gateway daemon" run_onboarding
+      run_step "Onboarding và cài Gateway daemon" run_onboarding
     fi
   fi
 }

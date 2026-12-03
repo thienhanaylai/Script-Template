@@ -417,16 +417,16 @@ main() {
     log "WARN" "Script đang chạy bằng root; chỉ dữ liệu và service của root được xử lý."
   fi
 
-  run_step "B1 - Xác nhận phạm vi gỡ cài đặt" confirm_uninstall
+  run_step "Xác nhận phạm vi gỡ cài đặt" confirm_uninstall
 
   if [[ "$DRY_RUN" -eq 0 ]]; then
-    run_step "B2.1 - Chạy OpenClaw doctor" repair_before_uninstall
+    run_step "Chạy OpenClaw doctor" repair_before_uninstall
   fi
 
-  run_step "B2.2 - Gỡ Gateway và dữ liệu OpenClaw" run_openclaw_uninstall
-  run_step "B2.3 - Gỡ OpenClaw CLI" remove_openclaw_cli
-  run_step "B2.4 - Xử lý Node.js" remove_nodejs
-  run_step "B3 - Kiểm tra kết quả" verify_uninstall
+  run_step "Gỡ Gateway và dữ liệu OpenClaw" run_openclaw_uninstall
+  run_step "Gỡ OpenClaw CLI" remove_openclaw_cli
+  run_step "Xử lý Node.js" remove_nodejs
+  run_step "Kiểm tra kết quả" verify_uninstall
 }
 
 main "$@"
