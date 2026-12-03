@@ -5,8 +5,6 @@ set -Eeuo pipefail
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_STARTED_AT="$(date +%s)"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
-OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-0}"
-OPENCLAW_ONBOARD_MODE="${OPENCLAW_ONBOARD_MODE:-auto}"
 OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
 OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
 OPENCLAW_MIN_FREE_MB="${OPENCLAW_MIN_FREE_MB:-768}"
@@ -26,10 +24,6 @@ Sử dụng:
 
 Tùy chọn:
   --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
-  --onboard              Onboarding tự động, chọn Skip for now
-  --auto-onboard         Giống --onboard
-  --interactive-onboard  Mở wizard onboarding để chọn thủ công
-  --no-onboard           Chỉ cài OpenClaw, không onboarding (mặc định)
   --log-dir <thư-mục>    Thư mục lưu log
   --verbose              Hiện log chi tiết của installer chính thức
   --dry-run              Chỉ kiểm tra và mô phỏng, không cài đặt
@@ -37,8 +31,6 @@ Tùy chọn:
 
 Biến môi trường tương đương:
   OPENCLAW_VERSION
-  OPENCLAW_RUN_ONBOARD=0|1
-  OPENCLAW_ONBOARD_MODE=auto|interactive
   OPENCLAW_LOG_DIR
   OPENCLAW_INSTALL_VERBOSE=0|1
   OPENCLAW_DRY_RUN=0|1
@@ -73,20 +65,6 @@ parse_args() {
         OPENCLAW_VERSION="$2"
         shift 2
         ;;
-      --onboard|--auto-onboard)
-        OPENCLAW_RUN_ONBOARD=1
-        OPENCLAW_ONBOARD_MODE=auto
-        shift
-        ;;
-      --interactive-onboard)
-        OPENCLAW_RUN_ONBOARD=1
-        OPENCLAW_ONBOARD_MODE=interactive
-        shift
-        ;;
-      --no-onboard)
-        OPENCLAW_RUN_ONBOARD=0
-        shift
-        ;;
       --log-dir)
         [[ $# -ge 2 ]] || {
           printf 'Lỗi: --log-dir cần một giá trị.\n' >&2
@@ -115,10 +93,6 @@ parse_args() {
     esac
   done
 
-  [[ "$OPENCLAW_RUN_ONBOARD" =~ ^[01]$ ]] ||
-    die "OPENCLAW_RUN_ONBOARD chỉ nhận 0 hoặc 1."
-  [[ "$OPENCLAW_ONBOARD_MODE" =~ ^(auto|interactive)$ ]] ||
-    die "OPENCLAW_ONBOARD_MODE chỉ nhận auto hoặc interactive."
   [[ "$OPENCLAW_INSTALL_VERBOSE" =~ ^[01]$ ]] ||
     die "OPENCLAW_INSTALL_VERBOSE chỉ nhận 0 hoặc 1."
   [[ "$OPENCLAW_DRY_RUN" =~ ^[01]$ ]] ||
@@ -191,31 +165,6 @@ check_free_space() {
   log "INFO" "Dung lượng trống ${label}: ${free_mb} MB (${path})"
 }
 
-prepare_systemd_user_environment() {
-  local runtime_dir
-  runtime_dir="/run/user/$(id -u)"
-
-  [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]] || return 0
-  command -v systemctl >/dev/null 2>&1 || {
-    log "WARN" "Không tìm thấy systemctl; tùy chọn cài Gateway daemon có thể không hoạt động."
-    return 0
-  }
-
-  if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "$runtime_dir" ]]; then
-    export XDG_RUNTIME_DIR="$runtime_dir"
-    log "INFO" "Đã đặt XDG_RUNTIME_DIR=${runtime_dir} cho systemd user."
-  fi
-
-  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${runtime_dir}/bus" ]]; then
-    export DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus"
-  fi
-
-  if ! systemctl --user show-environment >/dev/null 2>&1; then
-    log "WARN" "systemd user chưa khả dụng; cài OpenClaw vẫn tiếp tục nhưng bước cài daemon có thể thất bại."
-    log "WARN" "Trên VPS, thường cần: sudo loginctl enable-linger \"$(id -un)\""
-  fi
-}
-
 preflight_environment() {
   local arch temp_dir state_dir memory_mb swap_mb usable_memory_mb npm_prefix ldd_info
 
@@ -283,8 +232,6 @@ preflight_environment() {
       log "WARN" "Phát hiện Linux musl/Alpine; installer sẽ kiểm tra thêm Node.js và SQLite."
     fi
   fi
-
-  prepare_systemd_user_environment
 }
 
 run_as_root() {
@@ -483,95 +430,9 @@ install_openclaw() {
     args+=(--dry-run)
   fi
 
-  bash "$UPSTREAM_INSTALLER" "${args[@]}"
-}
-
-run_automatic_onboarding() {
-  local args=(
-    onboard
-    --non-interactive
-    --accept-risk
-    --mode local
-    --agent-name main
-    --auth-choice skip
-    --gateway-bind loopback
-    --gateway-port 18789
-    --install-daemon
-    --daemon-runtime node
-    --node-manager npm
-    --skip-channels
-    --skip-skills
-    --skip-search
-    --skip-ui
-    --skip-hooks
-    --skip-health
-  )
-
-  command -v openclaw >/dev/null 2>&1 ||
-    die "Không tìm thấy lệnh openclaw để chạy onboarding."
-
-  log "WARN" "Tự động chấp nhận cảnh báo bảo mật OpenClaw (--accept-risk)."
-  log "INFO" "Cấu hình mặc định: agent=main, gateway=local, bind=loopback, port=18789."
-  log "INFO" "Bỏ qua model/auth để cấu hình sau bằng: openclaw onboard"
-
-  if openclaw "${args[@]}"; then
-    log "INFO" "Onboarding tự động và cài daemon hoàn tất."
-  else
-    LAST_ERROR_COMMAND="openclaw onboard --non-interactive --accept-risk"
-    return 1
-  fi
-}
-
-run_interactive_onboarding() {
-  local exit_code
-  local script_help
-
-  command -v openclaw >/dev/null 2>&1 ||
-    die "Không tìm thấy lệnh openclaw để chạy onboarding."
-
-  if ! exec 3<>/dev/tty; then
-    die "Onboarding cần terminal tương tác. Dùng --no-onboard trong CI/headless."
-  fi
-
-  log "INFO" "Đang chạy: openclaw onboard --install-daemon"
-
-  if command -v script >/dev/null 2>&1; then
-    script_help="$(script --help 2>&1 || true)"
-  else
-    script_help=""
-  fi
-
-  if [[ "$script_help" == *"--return"* ]]; then
-    # util-linux script tạo pseudo-TTY nhưng vẫn chuyển output qua logger.
-    if script -q -e -c "openclaw onboard --install-daemon" /dev/null <&3; then
-      exit_code=0
-    else
-      exit_code=$?
-      LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
-    fi
-  else
-    # Fallback: chuyển cả stdin/stdout/stderr trực tiếp qua terminal.
-    if openclaw onboard --install-daemon <&3 >&3 2>&3; then
-      exit_code=0
-    else
-      exit_code=$?
-      LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
-    fi
-  fi
-
-  exec 3>&-
-  return "$exit_code"
-}
-
-run_onboarding() {
-  case "$OPENCLAW_ONBOARD_MODE" in
-    auto)
-      run_automatic_onboarding
-      ;;
-    interactive)
-      run_interactive_onboarding
-      ;;
-  esac
+  log "INFO" "Chế độ cài đặt: không hỏi lựa chọn, không chạy onboarding."
+  OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 \
+    bash "$UPSTREAM_INSTALLER" "${args[@]}"
 }
 
 refresh_path() {
@@ -688,11 +549,6 @@ print_failure_hint() {
 print_failure_diagnosis() {
   local found=0
 
-  if log_contains 'Failed to connect to bus|systemctl --user.*(failed|unavailable|error)|systemd user services unavailable|XDG_RUNTIME_DIR.*(unset|missing|required)|DBUS_SESSION_BUS_ADDRESS.*(unset|missing|required)'; then
-    print_failure_hint "Daemon không truy cập được systemd user. Thử: sudo loginctl enable-linger \"$(id -un)\"; đăng nhập lại rồi chạy openclaw gateway install."
-    found=1
-  fi
-
   if log_contains 'EACCES|EPERM|Permission denied|permission denied'; then
     print_failure_hint "Kiểm tra quyền HOME/state và npm prefix bằng: npm prefix -g. Không chạy toàn bộ installer bằng sudo; dùng prefix user nếu cần."
     found=1
@@ -746,11 +602,6 @@ print_failure_diagnosis() {
     found=1
   fi
 
-  if log_contains 'EADDRINUSE|address already in use|port 18789.*(use|busy|occupied)'; then
-    print_failure_hint "Port Gateway 18789 đang được dùng. Kiểm tra bằng ss -ltnp hoặc dừng Gateway cũ trước khi cài daemon."
-    found=1
-  fi
-
   if log_contains 'SQLite.*(unsafe|unsupported|too old)|WAL-reset'; then
     print_failure_hint "Node.js đang liên kết SQLite không tương thích. Dùng Node chính thức/NVM hoặc host glibc theo hướng dẫn OpenClaw."
     found=1
@@ -796,17 +647,8 @@ print_summary() {
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
-  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
-    if [[ "$OPENCLAW_ONBOARD_MODE" == "auto" ]]; then
-      printf 'Onboarding : Tự động chọn Skip for now, không hỏi tương tác\n'
-      printf 'Gateway    : Local, loopback, port 18789; daemon đã cài\n'
-      printf 'Model/Auth : Chưa cấu hình; chạy openclaw onboard khi cần\n'
-    else
-      printf 'Onboarding : Đã chạy wizard tương tác và cài daemon\n'
-    fi
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
-    printf 'Onboarding : Đã bỏ qua (mặc định)\n'
-    printf 'Tùy chọn   : Chạy openclaw onboard khi muốn cấu hình\n'
+    printf 'Onboarding : Không chạy\n'
   fi
 
   printf '%s\n' '======================================================='
@@ -876,9 +718,6 @@ main() {
     refresh_path
     run_step "Kiểm tra Node.js" verify_node
     run_step "Kiểm tra OpenClaw" verify_openclaw
-    if [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
-      run_step "Onboarding và cài Gateway daemon" run_onboarding
-    fi
   fi
 }
 

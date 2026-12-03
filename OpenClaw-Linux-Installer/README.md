@@ -3,43 +3,9 @@
 Script tự động chuẩn bị hệ thống, cài Node.js LTS và OpenClaw, sau đó kiểm tra
 kết quả. Thời gian của từng bước được đo và ghi vào log tự động.
 
-Mặc định script chỉ cài `openclaw@latest` theo phương thức npm và **không chạy
-onboarding**. Vì vậy quá trình cài đặt không hiện màn hình chọn provider/model,
-không yêu cầu xác nhận và không cài daemon.
-
-Khi muốn tạo cấu hình và cài daemon ngay nhưng vẫn không phải trả lời wizard,
-dùng `--auto-onboard`. Chế độ này tự chọn **Skip for now** ở phần model/provider
-và dùng các giá trị mặc định:
-
-```bash
-openclaw onboard --non-interactive --accept-risk \
-  --mode local \
-  --agent-name main \
-  --auth-choice skip \
-  --gateway-bind loopback \
-  --gateway-port 18789 \
-  --install-daemon
-```
-
-Thiết lập tự động gồm agent `main`, Gateway local chỉ bind loopback, port
-`18789`, daemon chạy bằng Node và npm làm package manager. Model/API key,
-channel, skill, web search và UI được chọn **Skip for now** để cấu hình sau.
-
-> `--auto-onboard` sử dụng `--accept-risk`, tương đương chọn **Yes** tại màn
-> hình cảnh báo bảo mật. Lệnh cài mặc định không chạy onboarding nên không cần
-> xác nhận này.
-
-Để chọn provider/model sau:
-
-```bash
-openclaw onboard
-```
-
-Để chỉnh các phần cấu hình khác:
-
-```bash
-openclaw configure
-```
+Script chỉ cài `openclaw@latest` theo phương thức npm. Installer chính thức luôn
+được gọi với `--no-prompt --no-onboard`, nên không hiện màn hình lựa chọn,
+không chạy onboarding và không cài Gateway daemon.
 
 ## Hệ điều hành
 
@@ -82,15 +48,6 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 # Cài một phiên bản cụ thể
 ./install-openclaw.sh --version 2026.12.1
 
-# Tự chọn Skip for now, dùng giá trị mặc định và cài daemon
-./install-openclaw.sh --auto-onboard
-
-# Mở wizard onboarding để chọn thủ công
-./install-openclaw.sh --interactive-onboard
-
-# Chỉ cài OpenClaw, không onboarding (đây là mặc định)
-./install-openclaw.sh --no-onboard
-
 # Chỉ định nơi lưu log
 ./install-openclaw.sh --log-dir /path/to/logs
 
@@ -123,7 +80,6 @@ Trước khi tải gói, script kiểm tra:
 - Dung lượng trống tại `HOME` và `TMPDIR` (mặc định yêu cầu ít nhất `768 MB`).
 - RAM khả dụng cộng swap (cảnh báo nếu thấp hơn `768 MB`).
 - Quyền ghi npm global prefix.
-- Môi trường `systemd --user` khi bật tùy chọn cài daemon.
 - Linux musl/Alpine để cảnh báo về kiểm tra Node.js/SQLite bổ sung.
 
 Khi cài thất bại, script đọc log và in cách xử lý phù hợp cho các nhóm lỗi:
@@ -135,8 +91,6 @@ Khi cài thất bại, script đọc log và in cách xử lý phù hợp cho c�
 - Package manager đang bị khóa.
 - Thiếu build tool cho native dependency.
 - `openclaw` chưa có trong `PATH`.
-- Port Gateway `18789` đang được sử dụng.
-- `systemd --user` không hoạt động trên VPS/headless.
 - Node.js liên kết phiên bản SQLite không tương thích.
 
 Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem log và chạy lại với
