@@ -6,8 +6,13 @@ Script tự động hóa các bước:
 2. **B2:** Cài Node.js LTS được OpenClaw hỗ trợ và cài OpenClaw bằng installer chính thức.
 3. **B3:** Kiểm tra phiên bản, in kết quả; nếu lỗi sẽ hiện bước lỗi, mã thoát và đường dẫn log.
 
-Mặc định script cài `openclaw@latest` theo phương thức npm. Sau khi xác minh cài
-đặt thành công, script tự onboarding không cần chọn:
+Mặc định script chỉ cài `openclaw@latest` theo phương thức npm và **không chạy
+onboarding**. Vì vậy quá trình cài đặt không hiện màn hình chọn provider/model,
+không yêu cầu xác nhận và không cài daemon.
+
+Khi muốn tạo cấu hình và cài daemon ngay nhưng vẫn không phải trả lời wizard,
+dùng `--auto-onboard`. Chế độ này tự chọn **Skip for now** ở phần model/provider
+và dùng các giá trị mặc định:
 
 ```bash
 openclaw onboard --non-interactive --accept-risk \
@@ -19,12 +24,13 @@ openclaw onboard --non-interactive --accept-risk \
   --install-daemon
 ```
 
-Thiết lập mặc định gồm agent `main`, Gateway local chỉ bind loopback, port
+Thiết lập tự động gồm agent `main`, Gateway local chỉ bind loopback, port
 `18789`, daemon chạy bằng Node và npm làm package manager. Model/API key,
-channel, skill, web search và UI được bỏ qua để cấu hình sau.
+channel, skill, web search và UI được chọn **Skip for now** để cấu hình sau.
 
-> Chế độ tự động sử dụng `--accept-risk`, tương đương chọn **Yes** tại màn hình
-> cảnh báo bảo mật trong ảnh.
+> `--auto-onboard` sử dụng `--accept-risk`, tương đương chọn **Yes** tại màn
+> hình cảnh báo bảo mật. Lệnh cài mặc định không chạy onboarding nên không cần
+> xác nhận này.
 
 Để chọn provider/model sau:
 
@@ -79,13 +85,13 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 # Cài một phiên bản cụ thể
 ./install-openclaw.sh --version 2026.12.1
 
-# Onboarding tự động (đây là mặc định)
+# Tự chọn Skip for now, dùng giá trị mặc định và cài daemon
 ./install-openclaw.sh --auto-onboard
 
 # Mở wizard onboarding để chọn thủ công
 ./install-openclaw.sh --interactive-onboard
 
-# Bỏ qua onboarding trong CI/headless
+# Chỉ cài OpenClaw, không onboarding (đây là mặc định)
 ./install-openclaw.sh --no-onboard
 
 # Chỉ định nơi lưu log

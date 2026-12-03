@@ -5,7 +5,7 @@ set -Eeuo pipefail
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_STARTED_AT="$(date +%s)"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
-OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-1}"
+OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-0}"
 OPENCLAW_ONBOARD_MODE="${OPENCLAW_ONBOARD_MODE:-auto}"
 OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
 OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
@@ -24,10 +24,10 @@ Sử dụng:
 
 Tùy chọn:
   --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
-  --onboard              Onboarding tự động với cấu hình mặc định
-  --auto-onboard         Giống --onboard (mặc định)
+  --onboard              Onboarding tự động, chọn Skip for now
+  --auto-onboard         Giống --onboard
   --interactive-onboard  Mở wizard onboarding để chọn thủ công
-  --no-onboard           Bỏ qua onboarding (dành cho CI/headless)
+  --no-onboard           Chỉ cài OpenClaw, không onboarding (mặc định)
   --log-dir <thư-mục>    Thư mục lưu log
   --verbose              Hiện log chi tiết của installer chính thức
   --dry-run              Chỉ kiểm tra và mô phỏng, không cài đặt
@@ -583,13 +583,15 @@ print_summary() {
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
     if [[ "$OPENCLAW_ONBOARD_MODE" == "auto" ]]; then
-      printf 'Onboarding : Tự động, agent main, Gateway local port 18789\n'
+      printf 'Onboarding : Tự động chọn Skip for now, không hỏi tương tác\n'
+      printf 'Gateway    : Local, loopback, port 18789; daemon đã cài\n'
       printf 'Model/Auth : Chưa cấu hình; chạy openclaw onboard khi cần\n'
     else
       printf 'Onboarding : Đã chạy wizard tương tác và cài daemon\n'
     fi
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
-    printf 'Tiếp theo  : openclaw onboard --install-daemon\n'
+    printf 'Onboarding : Đã bỏ qua (mặc định)\n'
+    printf 'Tùy chọn   : Chạy openclaw onboard khi muốn cấu hình\n'
   fi
 
   printf '%s\n' '======================================================='
