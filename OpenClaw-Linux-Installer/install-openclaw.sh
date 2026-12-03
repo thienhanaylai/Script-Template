@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
+#
+# Trình cài OpenClaw một lệnh cho Linux.
+# Cài openclaw@latest bằng npm, không hỏi lựa chọn, không chạy onboarding.
+#
+#   curl -fsSL --proto '=https' --tlsv1.2 \
+#     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
+#
 
-# Chế độ an toàn: dừng khi lệnh lỗi, biến chưa khai báo hoặc pipeline thất bại;
-# ERR trap được kế thừa trong hàm và subshell để ghi đúng vị trí lỗi.
+# Dừng khi lệnh lỗi, biến trống hoặc pipeline lỗi; ERR trap áp dụng cả trong hàm.
 set -Eeuo pipefail
 
-# Cấu hình cố định: script luôn cài bản mới nhất, yêu cầu tối thiểu 768 MB
-# dung lượng trống và cảnh báo khi tổng RAM khả dụng + swap dưới 768 MB.
-SCRIPT_STARTED_AT="$(date +%s)"
-TARGET_VERSION="latest"
-MIN_FREE_MB=768
-WARN_MEMORY_MB=768
+# ===== 1. Cấu hình cố định =====
+STARTED_AT="$(date +%s)"
+TARGET_VERSION="latest" # luôn cài bản mới nhất
+MIN_FREE_MB=768         # dung lượng trống tối thiểu
+WARN_MEMORY_MB=768      # cảnh báo khi RAM + swap thấp hơn
 
-# Trạng thái dùng chung để ghi log, dọn file tạm và in lỗi chính xác khi thoát.
+# Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
 WORK_DIR=""
-UPSTREAM_INSTALLER=""
+UPSTREAM=""
 LAST_STEP="Khởi tạo"
-LAST_ERROR_COMMAND=""
-LAST_ERROR_LINE=""
+LAST_ERROR=""
 
+# ===== 2. Ghi log và báo lỗi =====
 # In một dòng log có thời gian, cấp độ và nội dung.
 log() {
   local level="$1"
@@ -26,44 +31,37 @@ log() {
   printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
 }
 
-# Ghi nhận nguyên nhân lỗi đầu tiên rồi trả về mã thất bại.
+# Ghi lý do lỗi đầu tiên rồi trả mã thất bại để dừng bước hiện tại.
 die() {
-  if [[ -z "$LAST_ERROR_COMMAND" ]]; then
-    LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
-    LAST_ERROR_COMMAND="$*"
-  fi
+  [[ -n "$LAST_ERROR" ]] || LAST_ERROR="$*"
   log "ERROR" "$*"
   return 1
 }
 
-# Tạo file log riêng cho lần chạy hiện tại và chuyển toàn bộ stdout/stderr
-# đồng thời ra màn hình và vào file bằng tee.
+# Tạo file log riêng và nhân đôi output ra màn hình lẫn file.
 init_logging() {
-  local timestamp log_dir
-  timestamp="$(date '+%Y%m%d-%H%M%S')"
-
-  if [[ "${EUID}" -eq 0 ]]; then
-    log_dir="/var/log/openclaw-installer"
+  local dir
+  if [[ "$EUID" -eq 0 ]]; then
+    dir="/var/log/openclaw-installer"
   else
-    log_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/openclaw-installer"
+    dir="${XDG_STATE_HOME:-$HOME/.local/state}/openclaw-installer"
   fi
 
   umask 077
-  mkdir -p "$log_dir" || {
-    printf 'Không thể tạo thư mục log: %s\n' "$log_dir" >&2
+  mkdir -p "$dir" || {
+    printf 'Không tạo được thư mục log: %s\n' "$dir" >&2
     exit 1
   }
-
-  LOG_FILE="${log_dir}/install-${timestamp}-$$.log"
+  LOG_FILE="$dir/install-$(date '+%Y%m%d-%H%M%S')-$$.log"
   touch "$LOG_FILE" || {
-    printf 'Không thể tạo file log: %s\n' "$LOG_FILE" >&2
+    printf 'Không tạo được file log: %s\n' "$LOG_FILE" >&2
     exit 1
   }
-
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
-# Đọc tên hệ điều hành thân thiện từ /etc/os-release.
+# ===== 3. Thông tin hệ thống và kiểm tra trước khi cài =====
+# Lấy tên bản phân phối để hiển thị trong báo cáo.
 os_name() {
   if [[ -r /etc/os-release ]]; then
     (
@@ -76,302 +74,247 @@ os_name() {
   fi
 }
 
-# Trả về dung lượng còn trống của một filesystem theo đơn vị MB.
-available_mb() {
-  local path="$1"
-  df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
-}
-
-# Dừng cài đặt sớm nếu filesystem không đủ dung lượng tối thiểu.
-check_free_space() {
-  local label="$1"
-  local path="$2"
-  local free_mb
-
-  free_mb="$(available_mb "$path")"
-  [[ "$free_mb" =~ ^[0-9]+$ ]] || {
-    log "WARN" "Không đọc được dung lượng trống của ${label}: ${path}"
+# Dừng nếu filesystem chứa đường dẫn không đủ MIN_FREE_MB.
+check_space() {
+  local label="$1" mb
+  mb="$(df -Pk "$2" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"
+  [[ "$mb" =~ ^[0-9]+$ ]] || {
+    log "WARN" "Không đọc được dung lượng trống của ${label}."
     return 0
   }
-
-  if ((free_mb < MIN_FREE_MB)); then
-    die "${label} chỉ còn ${free_mb} MB; cần ít nhất ${MIN_FREE_MB} MB để cài đặt an toàn."
-  fi
-
-  log "INFO" "Dung lượng trống ${label}: ${free_mb} MB (${path})"
+  ((mb >= MIN_FREE_MB)) || die "${label} chỉ còn ${mb} MB; cần tối thiểu ${MIN_FREE_MB} MB."
+  log "INFO" "Dung lượng trống ${label}: ${mb} MB"
 }
 
-# Kiểm tra trước khi cài: HOME/TMPDIR, quyền ghi, kiến trúc CPU, dung lượng,
-# RAM/swap, npm global prefix và môi trường musl/Alpine.
+# Kiểm tra sớm các điều kiện có thể làm hỏng quá trình cài.
 preflight_environment() {
-  local arch temp_dir state_dir memory_mb swap_mb usable_memory_mb npm_prefix ldd_info
+  local arch tmp state mem swap total npm_prefix ldd_info
 
-  [[ -n "${HOME:-}" ]] || die "Biến HOME chưa được thiết lập."
-  [[ -d "$HOME" ]] || die "Thư mục HOME không tồn tại: ${HOME}"
-  [[ -r "$HOME" && -w "$HOME" && -x "$HOME" ]] ||
-    die "Thư mục HOME phải cho phép đọc, ghi và truy cập: ${HOME}"
+  # HOME và thư mục tạm phải tồn tại và ghi được.
+  [[ -n "${HOME:-}" && -d "$HOME" ]] || die "HOME không hợp lệ: ${HOME:-<trống>}."
+  [[ -r "$HOME" && -w "$HOME" && -x "$HOME" ]] || die "HOME cần quyền đọc/ghi/truy cập: $HOME."
+  tmp="${TMPDIR:-/tmp}"
+  [[ -d "$tmp" && -w "$tmp" && -x "$tmp" ]] || die "Thư mục tạm không ghi được: $tmp."
 
-  temp_dir="${TMPDIR:-/tmp}"
-  [[ -d "$temp_dir" ]] || die "Thư mục tạm không tồn tại: ${temp_dir}"
-  [[ -w "$temp_dir" && -x "$temp_dir" ]] ||
-    die "Thư mục tạm không ghi được: ${temp_dir}"
+  # Thư mục state OpenClaw (nếu đã có) phải là thư mục ghi được.
+  state="${OPENCLAW_HOME:-$HOME/.openclaw}"
+  [[ ! -e "$state" || -d "$state" ]] || die "State path không phải thư mục: $state."
+  [[ ! -d "$state" || -w "$state" ]] || die "State path không ghi được: $state."
 
-  state_dir="${OPENCLAW_HOME:-${HOME}/.openclaw}"
-  if [[ -e "$state_dir" && ! -d "$state_dir" ]]; then
-    die "Đường dẫn state OpenClaw tồn tại nhưng không phải thư mục: ${state_dir}"
-  fi
-  if [[ -d "$state_dir" && ! -w "$state_dir" ]]; then
-    die "Thư mục state OpenClaw không ghi được: ${state_dir}"
-  fi
-
+  # Chỉ x64/ARM64 được hỗ trợ; ARM 32-bit chắc chắn thất bại.
   arch="$(uname -m)"
   case "$arch" in
-    x86_64|amd64|aarch64|arm64)
-      log "INFO" "Kiến trúc được hỗ trợ: ${arch}"
-      ;;
-    armv6*|armv7*)
-      die "OpenClaw/Node.js hiện không hỗ trợ Linux ARM 32-bit (${arch}); cần hệ điều hành 64-bit."
-      ;;
-    *)
-      log "WARN" "Kiến trúc ${arch} chưa nằm trong danh sách x64/ARM64 được kiểm chứng."
-      ;;
+    x86_64 | amd64 | aarch64 | arm64) log "INFO" "Kiến trúc: $arch" ;;
+    armv6* | armv7*) die "Linux ARM 32-bit ($arch) không được OpenClaw/Node.js hỗ trợ." ;;
+    *) log "WARN" "Kiến trúc $arch chưa được kiểm chứng." ;;
   esac
 
-  check_free_space "HOME" "$HOME"
+  # Kiểm tra HOME và TMPDIR nếu chúng nằm trên filesystem khác nhau.
+  check_space "HOME" "$HOME"
   if [[ "$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { print $1 }')" != \
-        "$(df -P "$temp_dir" 2>/dev/null | awk 'NR == 2 { print $1 }')" ]]; then
-    check_free_space "thư mục tạm" "$temp_dir"
+    "$(df -P "$tmp" 2>/dev/null | awk 'NR == 2 { print $1 }')" ]]; then
+    check_space "TMPDIR" "$tmp"
   fi
 
+  # RAM + swap thấp dễ khiến npm bị hệ thống dừng giữa chừng.
   if [[ -r /proc/meminfo ]]; then
-    memory_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
-    swap_mb="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo)"
-    memory_mb="${memory_mb:-0}"
-    swap_mb="${swap_mb:-0}"
-    usable_memory_mb=$((memory_mb + swap_mb))
-    if ((usable_memory_mb < WARN_MEMORY_MB)); then
-      log "WARN" "RAM khả dụng + swap chỉ khoảng ${usable_memory_mb} MB; npm có thể bị hệ thống dừng do thiếu bộ nhớ."
+    mem="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
+    swap="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo)"
+    total=$(( ${mem:-0} + ${swap:-0} ))
+    if ((total >= WARN_MEMORY_MB)); then
+      log "INFO" "RAM khả dụng + swap: khoảng ${total} MB."
     else
-      log "INFO" "RAM khả dụng + swap: khoảng ${usable_memory_mb} MB."
+      log "WARN" "RAM + swap chỉ khoảng ${total} MB; npm có thể bị dừng do thiếu bộ nhớ."
     fi
   fi
 
+  # npm global prefix không ghi được thường gây EACCES; chỉ cảnh báo vì
+  # installer chính thức có thể tự chuyển sang prefix của user.
   if [[ "$EUID" -ne 0 ]] && command -v npm >/dev/null 2>&1; then
     npm_prefix="$(npm prefix -g 2>/dev/null || true)"
     if [[ -n "$npm_prefix" && -d "$npm_prefix" && ! -w "$npm_prefix" ]]; then
-      log "WARN" "npm global prefix không ghi được: ${npm_prefix}"
-      log "INFO" "Installer chính thức sẽ thử chuyển sang prefix của user."
+      log "WARN" "npm global prefix không ghi được: $npm_prefix (installer sẽ thử prefix user)."
     fi
   fi
 
+  # Alpine/musl cần kiểm tra thêm Node.js và SQLite.
   if command -v ldd >/dev/null 2>&1; then
     ldd_info="$(ldd --version 2>&1 || true)"
     if grep -qi musl <<<"$ldd_info"; then
-      log "WARN" "Phát hiện Linux musl/Alpine; installer sẽ kiểm tra thêm Node.js và SQLite."
+      log "WARN" "Phát hiện musl/Alpine; installer sẽ kiểm tra Node.js và SQLite."
     fi
   fi
 }
 
-# Chạy lệnh cần quyền quản trị: dùng trực tiếp khi là root, nếu không dùng sudo.
+# ===== 4. Quyền root, package manager và curl =====
+# Chạy lệnh với quyền root: trực tiếp nếu là root, ngược lại dùng sudo.
 run_as_root() {
   if [[ "$EUID" -eq 0 ]]; then
     "$@"
   elif command -v sudo >/dev/null 2>&1; then
     sudo "$@"
   else
-    die "Cần quyền root để cài gói hệ thống nhưng không tìm thấy sudo."
+    die "Cần quyền root nhưng không tìm thấy sudo."
   fi
 }
 
-# Cài curl và CA certificates bằng package manager sẵn có nếu máy chưa có curl.
-install_curl() {
-  command -v curl >/dev/null 2>&1 && return 0
-
-  log "WARN" "Không tìm thấy curl; đang cài curl và CA certificates."
-
+# Cài (install) hoặc nâng cấp (upgrade) gói bằng package manager sẵn có.
+pkg() {
+  local action="$1"
+  shift
+  local -a cmd
   if command -v apt-get >/dev/null 2>&1; then
     run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update
-    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates
+    if [[ "$action" == install ]]; then
+      cmd=(apt-get install -y)
+    else
+      cmd=(apt-get install -y --only-upgrade)
+    fi
   elif command -v dnf >/dev/null 2>&1; then
-    run_as_root dnf install -y curl ca-certificates
+    if [[ "$action" == install ]]; then cmd=(dnf install -y); else cmd=(dnf upgrade -y); fi
   elif command -v yum >/dev/null 2>&1; then
-    run_as_root yum install -y curl ca-certificates
+    if [[ "$action" == install ]]; then cmd=(yum install -y); else cmd=(yum upgrade -y); fi
   elif command -v pacman >/dev/null 2>&1; then
-    run_as_root pacman -Sy --noconfirm --needed curl ca-certificates
+    cmd=(pacman -Sy --noconfirm --needed)
   elif command -v apk >/dev/null 2>&1; then
-    run_as_root apk add --no-cache curl ca-certificates
+    if [[ "$action" == install ]]; then cmd=(apk add --no-cache); else cmd=(apk upgrade); fi
   elif command -v zypper >/dev/null 2>&1; then
-    run_as_root zypper --non-interactive install curl ca-certificates
+    if [[ "$action" == install ]]; then cmd=(zypper --non-interactive install); else cmd=(zypper --non-interactive update); fi
   else
-    die "Không tìm thấy package manager được hỗ trợ để cài curl."
+    die "Không tìm thấy package manager được hỗ trợ."
+    return 1
   fi
-
-  command -v curl >/dev/null 2>&1 ||
-    die "Đã chạy package manager nhưng curl vẫn chưa khả dụng."
+  run_as_root "${cmd[@]}" "$@"
 }
 
-# Tải installer chính thức của OpenClaw qua HTTPS vào thư mục tạm.
-# Kết nối được retry và có timeout để tránh treo vô thời hạn.
-download_installer() {
-  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-install.XXXXXXXX")"
-  UPSTREAM_INSTALLER="${WORK_DIR}/openclaw-install.sh"
-
-  curl \
-    --fail \
-    --location \
-    --silent \
-    --show-error \
-    --retry 3 \
-    --retry-delay 2 \
-    --connect-timeout 20 \
-    --max-time 120 \
-    --proto '=https' \
-    --tlsv1.2 \
-    https://openclaw.ai/install.sh \
-    --output "$UPSTREAM_INSTALLER"
-
-  [[ -s "$UPSTREAM_INSTALLER" ]] ||
-    die "Installer tải về bị rỗng."
-
-  if command -v sha256sum >/dev/null 2>&1; then
-    log "INFO" "SHA-256 installer: $(sha256sum "$UPSTREAM_INSTALLER" | awk '{print $1}')"
+# Cài curl + CA certificates nếu máy chưa có curl.
+install_curl() {
+  if command -v curl >/dev/null 2>&1; then
+    return 0
   fi
+  log "WARN" "Chưa có curl; đang cài curl và ca-certificates."
+  pkg install curl ca-certificates
+  command -v curl >/dev/null 2>&1 || die "Đã cài nhưng vẫn không thấy curl."
 }
 
-# Kiểm tra Node.js có đạt mức vá bảo mật yêu cầu hay không.
-node_meets_security_floor() {
-  local raw_version="${1#v}"
-  local major minor patch
-
-  [[ "$raw_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+# ===== 5. Kiểm tra và nâng Node.js =====
+# Phân loại Node.js: 0 = đạt chuẩn, 1 = cần nâng cấp, 2 = ngoài dòng hỗ trợ.
+node_status() {
+  local v="${1#v}" major minor patch
+  [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 2
   major="${BASH_REMATCH[1]}"
   minor="${BASH_REMATCH[2]}"
   patch="${BASH_REMATCH[3]}"
 
   if [[ "$major" -eq 24 ]]; then
-    ((minor > 22 || (minor == 22 && patch >= 1)))
+    if ((minor > 22 || (minor == 22 && patch >= 1))); then return 0; fi
+    return 1
   elif [[ "$major" -eq 26 ]]; then
-    ((minor > 12 || (minor == 12 && patch >= 1)))
-  else
-    ((major > 26 && major % 2 == 0))
+    if ((minor > 12 || (minor == 12 && patch >= 1))); then return 0; fi
+    return 1
+  elif ((major > 26 && major % 2 == 0)); then
+    return 0
   fi
+  return 2
 }
 
-# Nâng Node.js cùng dòng phiên bản bằng NVM và đặt làm phiên bản mặc định.
+# Nâng Node.js cùng dòng phiên bản bằng NVM.
 upgrade_node_with_nvm() {
-  local major="$1"
-  local nvm_dir="${NVM_DIR:-${HOME}/.nvm}"
-  local nvm_script="${nvm_dir}/nvm.sh"
-  local source_exit
+  local major="$1" script="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  [[ -s "$script" ]] || die "Không thấy nvm.sh tại $script."
 
-  [[ -s "$nvm_script" ]] ||
-    die "Node.js cần nâng cấp nhưng không tìm thấy nvm.sh tại ${nvm_script}."
-
-  log "INFO" "Đang nâng Node.js ${major}.x bằng nvm."
-
+  log "INFO" "Nâng Node.js ${major}.x bằng nvm."
   set +u
   # shellcheck source=/dev/null
-  source "$nvm_script"
-  source_exit=$?
+  if ! source "$script"; then
+    set -u
+    die "Không nạp được nvm từ $script."
+    return 1
+  fi
   set -u
 
-  [[ "$source_exit" -eq 0 ]] ||
-    die "Không thể nạp nvm từ ${nvm_script}."
-
-  nvm install "$major" --latest-npm ||
-    die "nvm không thể cài bản Node.js ${major}.x mới nhất."
-  nvm use "$major" ||
-    die "nvm không thể kích hoạt Node.js ${major}.x."
-  nvm alias default "$major" ||
-    die "nvm không thể đặt Node.js ${major}.x làm mặc định."
-
-  hash -r
-}
-
-# Nâng Node.js bằng package manager của hệ điều hành khi không dùng NVM.
-upgrade_system_node() {
-  log "INFO" "Đang nâng Node.js bằng package manager hệ thống."
-
-  if command -v apt-get >/dev/null 2>&1; then
-    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update
-    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade nodejs
-  elif command -v dnf >/dev/null 2>&1; then
-    run_as_root dnf upgrade -y nodejs
-  elif command -v yum >/dev/null 2>&1; then
-    run_as_root yum update -y nodejs
-  elif command -v pacman >/dev/null 2>&1; then
-    run_as_root pacman -Sy --noconfirm nodejs npm
-  elif command -v apk >/dev/null 2>&1; then
-    run_as_root apk upgrade nodejs npm
-  elif command -v zypper >/dev/null 2>&1; then
-    run_as_root zypper --non-interactive update nodejs
-  else
-    die "Không tìm thấy package manager hỗ trợ để nâng Node.js."
-  fi
-
-  hash -r
-}
-
-# Phát hiện Node.js hiện tại và nâng cấp nếu phiên bản chưa đạt mức bảo mật.
-# Nếu Node chưa tồn tại hoặc thuộc dòng không hỗ trợ, installer chính thức
-# sẽ đảm nhiệm việc cài runtime phù hợp.
-ensure_secure_node() {
-  local raw_version version major node_path
-
-  command -v node >/dev/null 2>&1 || {
-    log "INFO" "Node.js chưa được cài; installer chính thức sẽ cài bản an toàn."
-    return 0
+  nvm install "$major" --latest-npm || {
+    die "nvm không cài được Node.js ${major}.x."
+    return 1
   }
+  nvm use "$major" || {
+    die "nvm không kích hoạt được Node.js ${major}.x."
+    return 1
+  }
+  nvm alias default "$major" || {
+    die "nvm không đặt được Node.js ${major}.x làm mặc định."
+    return 1
+  }
+  hash -r
+}
 
-  raw_version="$(node --version)"
-  if node_meets_security_floor "$raw_version"; then
-    log "INFO" "Node.js đã đạt mức vá bảo mật: ${raw_version}."
+# Phát hiện Node.js hiện tại; nâng nếu chưa đạt mức vá bảo mật.
+ensure_secure_node() {
+  local raw major status=0 script="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+
+  if ! command -v node >/dev/null 2>&1; then
+    log "INFO" "Chưa có Node.js; installer chính thức sẽ cài."
     return 0
   fi
 
-  version="${raw_version#v}"
-  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] ||
-    die "Không đọc được phiên bản Node.js: ${raw_version}"
-  major="${BASH_REMATCH[1]}"
-  node_path="$(command -v node)"
-
-  if [[ "$major" -ne 24 && "$major" -ne 26 ]]; then
-    log "WARN" "Node.js ${raw_version} không được hỗ trợ; installer chính thức sẽ xử lý nâng cấp."
+  raw="$(node --version)"
+  node_status "$raw" || status=$?
+  if ((status == 0)); then
+    log "INFO" "Node.js đạt mức bảo mật: $raw."
+    return 0
+  fi
+  if ((status == 2)); then
+    log "WARN" "Node.js $raw ngoài dòng hỗ trợ; installer chính thức sẽ xử lý."
     return 0
   fi
 
-  log "WARN" "Node.js ${raw_version} thấp hơn mức vá bảo mật yêu cầu."
-
-  if [[ "$node_path" == "${HOME}/.nvm/"* || -s "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" ]]; then
+  log "WARN" "Node.js $raw thấp hơn mức vá bảo mật."
+  major="${raw#v}"
+  major="${major%%.*}"
+  if [[ -s "$script" || "$(command -v node)" == "$HOME/.nvm/"* ]]; then
     upgrade_node_with_nvm "$major"
   else
-    upgrade_system_node
+    pkg upgrade nodejs
+    hash -r
   fi
 
-  raw_version="$(node --version)"
-  node_meets_security_floor "$raw_version" ||
-    die "Sau khi nâng cấp, Node.js vẫn là ${raw_version}. Cần Node 24.22.1+ hoặc 26.12.1+."
-
-  log "INFO" "Đã nâng Node.js lên ${raw_version} ($(command -v node))."
+  raw="$(node --version)"
+  status=0
+  node_status "$raw" || status=$?
+  ((status == 0)) || die "Sau nâng cấp Node.js vẫn là $raw (cần 24.22.1+ hoặc 26.12.1+)."
+  log "INFO" "Đã nâng Node.js lên $raw."
 }
 
-# Gọi installer chính thức với cấu hình cố định:
-# npm + latest + verify + không prompt + không onboarding.
+# ===== 6. Tải installer chính thức =====
+# Tải install.sh của OpenClaw qua HTTPS, có retry/timeout, ghi SHA-256 vào log.
+download_installer() {
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-install.XXXXXXXX")"
+  UPSTREAM="$WORK_DIR/openclaw-install.sh"
+
+  log "INFO" "Tải installer từ openclaw.ai."
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 120 \
+    --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh -o "$UPSTREAM"
+
+  [[ -s "$UPSTREAM" ]] || die "Installer tải về bị rỗng."
+  if command -v sha256sum >/dev/null 2>&1; then
+    log "INFO" "SHA-256 installer: $(sha256sum "$UPSTREAM" | awk '{print $1}')"
+  fi
+}
+
+# ===== 7. Chạy installer chính thức =====
+# Cố định: npm, latest, verify, không prompt và không onboarding.
 install_openclaw() {
-  local args=(
-    --install-method npm
-    --version "$TARGET_VERSION"
-    --verify
-    --no-prompt
+  log "INFO" "Cài OpenClaw $TARGET_VERSION (không prompt, không onboarding)."
+  OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" \
+    --install-method npm \
+    --version "$TARGET_VERSION" \
+    --verify \
+    --no-prompt \
     --no-onboard
-  )
-
-  log "INFO" "Chế độ cài đặt: không hỏi lựa chọn, không chạy onboarding."
-  OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 \
-    bash "$UPSTREAM_INSTALLER" "${args[@]}"
 }
 
-# Làm mới PATH sau khi installer có thể đã tạo npm prefix hoặc binary mới.
+# ===== 8. Xác minh sau cài đặt =====
+# Làm mới PATH sau khi installer tạo npm prefix hoặc binary mới.
 refresh_path() {
   local npm_prefix=""
   export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${PATH}"
@@ -382,288 +325,165 @@ refresh_path() {
       export PATH="${npm_prefix}/bin:${PATH}"
     fi
   fi
-
   hash -r
 }
 
-# Xác minh Node.js sau cài đặt và từ chối phiên bản quá cũ/không hỗ trợ.
+# Xác minh Node.js sau cài đặt.
 verify_node() {
-  local raw_version version major minor patch
+  local raw status=0
+  command -v node >/dev/null 2>&1 || die "Không tìm thấy node sau cài đặt."
 
-  command -v node >/dev/null 2>&1 ||
-    die "Không tìm thấy lệnh node sau khi cài đặt."
-
-  raw_version="$(node --version)"
-  version="${raw_version#v}"
-
-  if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-    die "Không đọc được phiên bản Node.js: ${raw_version}"
-  fi
-
-  major="${BASH_REMATCH[1]}"
-  minor="${BASH_REMATCH[2]}"
-  patch="${BASH_REMATCH[3]}"
-
-  if [[ "$major" -eq 24 ]]; then
-    if ((minor < 16)); then
-      die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 24.16.0+."
-    fi
-    if ((minor < 22 || (minor == 22 && patch < 1))); then
-      die "Node.js ${raw_version} chưa đạt mức vá bảo mật 24.22.1+."
-    fi
-  elif [[ "$major" -eq 26 ]]; then
-    if ((minor < 1)); then
-      die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 26.1.0+."
-    fi
-    if ((minor < 12 || (minor == 12 && patch < 1))); then
-      die "Node.js ${raw_version} chưa đạt mức vá bảo mật 26.12.1+."
-    fi
-  elif ((major > 26 && major % 2 == 0)); then
-    log "WARN" "Node.js ${raw_version} là LTS mới hơn; dựa vào OpenClaw để kiểm tra tương thích."
-  else
-    die "Node.js ${raw_version} không thuộc dòng LTS được OpenClaw hỗ trợ."
-  fi
-
-  log "INFO" "Node.js hợp lệ: ${raw_version} ($(command -v node))"
+  raw="$(node --version)"
+  node_status "$raw" || status=$?
+  case "${status:-0}" in
+    0) log "INFO" "Node.js hợp lệ: $raw ($(command -v node))" ;;
+    1) die "Node.js $raw chưa đạt mức vá bảo mật (24.22.1+ hoặc 26.12.1+)." ;;
+    *) die "Node.js $raw không thuộc dòng LTS được OpenClaw hỗ trợ." ;;
+  esac
 }
 
 # Xác minh lệnh openclaw tồn tại và đọc được phiên bản.
 verify_openclaw() {
   local version
-
-  command -v openclaw >/dev/null 2>&1 ||
-    die "Không tìm thấy lệnh openclaw sau khi cài đặt."
+  command -v openclaw >/dev/null 2>&1 || die "Không tìm thấy lệnh openclaw sau cài đặt."
 
   version="$(openclaw --version)"
-  [[ -n "$version" ]] ||
-    die "Lệnh openclaw --version không trả về kết quả."
-
-  log "INFO" "OpenClaw hợp lệ: ${version} ($(command -v openclaw))"
+  [[ -n "$version" ]] || die "Lệnh openclaw --version không trả về kết quả."
+  log "INFO" "OpenClaw hợp lệ: $version ($(command -v openclaw))"
 }
 
-# Chạy một công việc, tự đo thời gian và lưu tên bước nếu có lỗi.
+# ===== 9. Đo thời gian từng bước =====
+# Chạy một bước, đo thời gian và ghi nhận bước lỗi nếu thất bại.
 run_step() {
-  local name="$1"
+  local name="$1" start code
   shift
-  local started_at elapsed exit_code
-
   LAST_STEP="$name"
-  started_at="$(date +%s)"
-  log "INFO" "Bắt đầu: ${name}"
+  start="$(date +%s)"
+  log "INFO" "Bắt đầu: $name"
 
   if "$@"; then
-    elapsed=$(( $(date +%s) - started_at ))
-    log "INFO" "Hoàn tất: ${name} (${elapsed}s)"
+    log "INFO" "Hoàn tất: $name ($(( $(date +%s) - start ))s)"
   else
-    exit_code=$?
-    elapsed=$(( $(date +%s) - started_at ))
-    if [[ -z "$LAST_ERROR_COMMAND" ]]; then
-      LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
-      LAST_ERROR_COMMAND="Bước thất bại: ${name}"
-    fi
-    log "ERROR" "Thất bại: ${name} (${elapsed}s, exit=${exit_code})"
-    return "$exit_code"
+    code=$?
+    log "ERROR" "Thất bại: $name ($(( $(date +%s) - start ))s, exit=$code)"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
+    return "$code"
   fi
 }
 
-# Chạy lệnh lấy phiên bản; trả về mô tả thay thế nếu lệnh không tồn tại/lỗi.
-value_or_na() {
-  local command_name="$1"
+# ===== 10. Chẩn đoán lỗi và báo cáo =====
+# Đọc phiên bản của một lệnh; trả mô tả thay thế nếu không có/lỗi.
+ver_or() {
+  local name="$1"
   shift
-
-  if command -v "$command_name" >/dev/null 2>&1; then
-    "$@" 2>/dev/null || printf 'có lệnh nhưng không đọc được phiên bản'
+  if command -v "$name" >/dev/null 2>&1; then
+    "$@" 2>/dev/null || printf 'không đọc được phiên bản'
   else
-    printf 'chưa cài/không tìm thấy trong PATH'
+    printf 'chưa cài/không có trong PATH'
   fi
 }
 
 # Kiểm tra file log có chứa một mẫu lỗi hay không.
 log_contains() {
-  local pattern="$1"
-  [[ -r "$LOG_FILE" ]] && LC_ALL=C grep -Eiq -- "$pattern" "$LOG_FILE"
+  [[ -r "$LOG_FILE" ]] && LC_ALL=C grep -Eiq -- "$1" "$LOG_FILE"
 }
 
-# In một dòng hướng dẫn khắc phục trong bảng kết quả.
-print_failure_hint() {
-  printf 'Gợi ý      : %s\n' "$1"
-}
-
-# Phân tích log để đưa ra hướng xử lý cho các lỗi phổ biến như quyền truy cập,
-# hết dung lượng/RAM, mạng/DNS/TLS, npm cache, package lock và PATH.
+# In gợi ý khắc phục dựa trên các mẫu lỗi phổ biến trong log.
 print_failure_diagnosis() {
-  local found=0
-
-  if log_contains 'EACCES|EPERM|Permission denied|permission denied'; then
-    print_failure_hint "Kiểm tra quyền HOME/state và npm prefix bằng: npm prefix -g. Không chạy toàn bộ installer bằng sudo; dùng prefix user nếu cần."
-    found=1
-  fi
-
-  if log_contains 'ENOSPC|No space left on device|not enough space|insufficient space'; then
-    print_failure_hint "Giải phóng dung lượng trên HOME, npm cache và TMPDIR; kiểm tra bằng: df -h \"\$HOME\" \"${TMPDIR:-/tmp}\"."
-    found=1
-  fi
-
-  if log_contains 'ENOMEM|heap out of memory|JavaScript heap|(^|[^A-Za-z])Killed([^A-Za-z]|$)|exit (code )?137'; then
-    print_failure_hint "Tiến trình có thể thiếu RAM. Đóng ứng dụng khác hoặc thêm swap rồi chạy lại."
-    found=1
-  fi
-
-  if log_contains 'Could not resolve host|Temporary failure in name resolution|EAI_AGAIN|ENOTFOUND'; then
-    print_failure_hint "Kiểm tra DNS và kết nối tới openclaw.ai, registry.npmjs.org."
-    found=1
-  elif log_contains 'ECONNRESET|ETIMEDOUT|network timeout|Failed to connect|Connection timed out|socket hang up'; then
-    print_failure_hint "Kiểm tra Internet, proxy/firewall và cấu hình npm proxy; sau đó chạy lại."
-    found=1
-  fi
-
-  if log_contains 'certificate problem|CERT_|unable to get local issuer|SSL certificate|TLS (handshake|error)|self.signed certificate|certificate verify'; then
-    print_failure_hint "Kiểm tra ngày giờ hệ thống và cài/cập nhật gói ca-certificates."
-    found=1
-  fi
-
-  if log_contains 'ETARGET|E404|No matching version|notarget'; then
-    print_failure_hint "Phiên bản/tag hoặc npm registry không hợp lệ. Kiểm tra: npm view openclaw@latest version."
-    found=1
-  fi
-
-  if log_contains 'EINTEGRITY|integrity checksum|checksum.*(failed|mismatch)'; then
-    print_failure_hint "Cache hoặc gói tải về lỗi. Chạy npm cache verify, kiểm tra registry rồi thử lại."
-    found=1
-  fi
-
-  if log_contains 'Could not get lock|Unable to acquire the dpkg frontend lock|/var/lib/(dpkg|apt)/.*lock|another app is currently holding'; then
-    print_failure_hint "Package manager đang bị khóa bởi tiến trình khác. Chờ apt/dnf/yum hoàn tất rồi chạy lại; không xóa lock khi tiến trình còn hoạt động."
-    found=1
-  fi
-
-  if log_contains 'node-gyp|sharp.*(build|install).*failed|g\+\+.*not found|make.*not found|C\+\+ compiler'; then
-    print_failure_hint "Native dependency cần build tool. Cài build-essential (Debian/Ubuntu) hoặc Development Tools (RPM) rồi thử lại."
-    found=1
-  fi
-
-  if log_contains 'openclaw: command not found|openclaw.*not found in PATH|Không tìm thấy lệnh openclaw'; then
-    print_failure_hint "Thêm npm global bin vào PATH: export PATH=\"\$(npm prefix -g)/bin:\$PATH\" rồi mở terminal mới."
-    found=1
-  fi
-
-  if log_contains 'SQLite.*(unsafe|unsupported|too old)|WAL-reset'; then
-    print_failure_hint "Node.js đang liên kết SQLite không tương thích. Dùng Node chính thức/NVM hoặc host glibc theo hướng dẫn OpenClaw."
-    found=1
-  fi
-
-  if ((found == 0)); then
-    print_failure_hint "Xem 100 dòng log cuối bằng lệnh được in ở trên để xác định nguyên nhân."
-  fi
+  local found=0 line pattern hint
+  while IFS= read -r line; do
+    pattern="${line%%=>*}"
+    hint="${line#*=>}"
+    if log_contains "$pattern"; then
+      printf 'Gợi ý      : %s\n' "$hint"
+      found=1
+    fi
+  done <<'HINTS'
+EACCES|EPERM|Permission denied|permission denied=>Kiểm tra quyền HOME/state và npm prefix bằng: npm prefix -g. Không chạy cả installer bằng sudo.
+ENOSPC|No space left on device|not enough space|insufficient space=>Giải phóng dung lượng trên HOME, npm cache và TMPDIR; kiểm tra bằng: df -h "$HOME" /tmp.
+ENOMEM|heap out of memory|JavaScript heap|Killed|exit (code )?137=>Thiếu RAM khi cài; đóng bớt ứng dụng hoặc thêm swap rồi chạy lại.
+Could not resolve host|Temporary failure in name resolution|EAI_AGAIN|ENOTFOUND=>Kiểm tra DNS và kết nối tới openclaw.ai, registry.npmjs.org.
+ECONNRESET|ETIMEDOUT|network timeout|Failed to connect|Connection timed out|socket hang up=>Kiểm tra Internet, proxy/firewall và npm proxy rồi chạy lại.
+certificate problem|CERT_|unable to get local issuer|SSL certificate|TLS (handshake|error)|self.signed certificate|certificate verify=>Kiểm tra ngày giờ hệ thống và cập nhật ca-certificates.
+ETARGET|E404|No matching version|notarget=>Phiên bản/tag hoặc npm registry không hợp lệ; kiểm tra: npm view openclaw@latest version.
+EINTEGRITY|integrity checksum|checksum.*(failed|mismatch)=>Cache/gói tải về lỗi; chạy npm cache verify rồi thử lại.
+Could not get lock|Unable to acquire the dpkg frontend lock|/var/lib/(dpkg|apt)/.*lock|another app is currently holding=>Package manager đang bị khóa; chờ apt/dnf/yum hoàn tất rồi chạy lại.
+node-gyp|sharp.*(build|install).*failed|g\+\+.*not found|make.*not found|C\+\+ compiler=>Thiếu build tool; cài build-essential (Debian/Ubuntu) hoặc Development Tools (RPM).
+openclaw: command not found|openclaw.*not found in PATH|Không tìm thấy lệnh openclaw=>Thêm npm global bin vào PATH: export PATH="$(npm prefix -g)/bin:$PATH".
+SQLite.*(unsafe|unsupported|too old)|WAL-reset=>Node.js liên kết SQLite không tương thích; dùng Node chính thức/NVM hoặc host glibc.
+HINTS
+  ((found)) || printf 'Gợi ý      : Xem 100 dòng log cuối để xác định nguyên nhân.\n'
 }
 
-# In trạng thái cuối cùng, phiên bản đã cài, tổng thời gian, đường dẫn log
-# và chẩn đoán khi có lỗi.
+# In báo cáo cuối: trạng thái, phiên bản, thời gian, log và chẩn đoán.
 print_summary() {
-  local exit_code="$1"
-  local elapsed status node_result npm_result openclaw_result
+  local code="$1" status
+  if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
-  elapsed=$(( $(date +%s) - SCRIPT_STARTED_AT ))
-  node_result="$(value_or_na node node --version)"
-  npm_result="$(value_or_na npm npm --version)"
-  openclaw_result="$(value_or_na openclaw openclaw --version)"
-
-  if [[ "$exit_code" -eq 0 ]]; then
-    status="THÀNH CÔNG"
-  else
-    status="THẤT BẠI (exit=${exit_code})"
-  fi
-
-  printf '\n'
-  printf '%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
+  printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s\n' "$(os_name)"
-  printf 'Node.js    : %s\n' "$node_result"
-  printf 'npm        : %s\n' "$npm_result"
-  printf 'OpenClaw   : %s\n' "$openclaw_result"
-  printf 'Thời gian  : %ss\n' "$elapsed"
+  printf 'Node.js    : %s\n' "$(ver_or node node --version)"
+  printf 'npm        : %s\n' "$(ver_or npm npm --version)"
+  printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
+  printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
 
-  if [[ "$exit_code" -ne 0 ]]; then
+  if ((code == 0)); then
+    printf 'Onboarding : Không chạy\n'
+  else
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
-    [[ -n "$LAST_ERROR_LINE" ]] &&
-      printf 'Dòng lỗi   : %s\n' "$LAST_ERROR_LINE"
-    [[ -n "$LAST_ERROR_COMMAND" ]] &&
-      printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
+    [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
-  else
-    printf 'Onboarding : Không chạy\n'
   fi
-
   printf '%s\n' '======================================================='
 }
 
-# Trap ERR: giữ lại dòng và lệnh gây lỗi đầu tiên để hiển thị ở cuối.
+# ===== 11. Trap và luồng chính =====
+# Trap ERR: chỉ lưu/log lỗi đầu tiên; bỏ qua nếu die() đã ghi nguyên nhân.
 on_error() {
-  local exit_code="$1"
-  local line="$2"
-  local command="$3"
-
-  if [[ -z "$LAST_ERROR_COMMAND" ]]; then
-    LAST_ERROR_LINE="$line"
-    LAST_ERROR_COMMAND="$command"
-  fi
-
-  log "ERROR" "Lỗi tại dòng ${line}, exit=${exit_code}: ${command}"
+  [[ -z "$LAST_ERROR" ]] || return 0
+  LAST_ERROR="exit=$1 tại dòng $2: $3"
+  log "ERROR" "Lỗi tại dòng $2, exit=$1: $3"
 }
 
-# Trap EXIT: in kết quả, xóa thư mục tải tạm và giữ nguyên exit code.
+# Trap EXIT: in báo cáo, dọn thư mục tạm và giữ nguyên mã thoát.
 on_exit() {
-  local exit_code="$?"
-
+  local code=$?
   set +e
   trap - ERR EXIT
   refresh_path
-  print_summary "$exit_code"
-
-  if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
-    rm -rf -- "$WORK_DIR"
-  fi
-
-  exit "$exit_code"
+  print_summary "$code"
+  [[ -z "$WORK_DIR" || ! -d "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
+  exit "$code"
 }
 
-# Luồng chính: khởi tạo log, kiểm tra Linux/tài nguyên, chuẩn bị Node.js,
-# tải và chạy installer, sau đó xác minh kết quả. Không chạy onboarding.
+# Luồng chính: log → preflight → curl → Node → tải → cài → xác minh.
 main() {
-  if [[ -z "${HOME:-}" ]]; then
-    printf 'Lỗi: biến HOME chưa được thiết lập.\n' >&2
+  [[ -n "${HOME:-}" ]] || {
+    printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
     exit 1
-  fi
+  }
 
   init_logging
-
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
   trap on_exit EXIT
 
-  log "INFO" "Khởi tạo trình cài đặt và ghi log."
-  log "INFO" "Hệ điều hành: $(os_name)"
-  log "INFO" "Kiến trúc: $(uname -m)"
-  log "INFO" "OpenClaw yêu cầu: ${TARGET_VERSION}"
-  log "INFO" "File log: ${LOG_FILE}"
+  log "INFO" "OpenClaw $TARGET_VERSION trên $(os_name) ($(uname -m))"
+  log "INFO" "Log: $LOG_FILE"
+  [[ "$(uname -s)" == Linux ]] || die "Script chỉ hỗ trợ Linux."
+  [[ "$EUID" -ne 0 ]] || log "WARN" "Đang chạy bằng root; OpenClaw sẽ cài cho tài khoản root."
 
-  [[ "$(uname -s)" == "Linux" ]] ||
-    die "Script này chỉ hỗ trợ Linux."
-
-  if [[ "$EUID" -eq 0 ]]; then
-    log "WARN" "Script đang chạy bằng root; OpenClaw sẽ được cài cho tài khoản root."
-  fi
-
-  run_step "Kiểm tra môi trường và tài nguyên" preflight_environment
-  run_step "Chuẩn bị curl/HTTPS" install_curl
-  run_step "Kiểm tra bản vá bảo mật Node.js" ensure_secure_node
-  run_step "Tải installer OpenClaw chính thức" download_installer
-  run_step "Cài Node.js LTS và OpenClaw" install_openclaw
+  run_step "Kiểm tra môi trường" preflight_environment
+  run_step "Chuẩn bị curl" install_curl
+  run_step "Kiểm tra Node.js" ensure_secure_node
+  run_step "Tải installer OpenClaw" download_installer
+  run_step "Cài OpenClaw" install_openclaw
 
   refresh_path
-  run_step "Kiểm tra Node.js" verify_node
-  run_step "Kiểm tra OpenClaw" verify_openclaw
+  run_step "Xác minh Node.js" verify_node
+  run_step "Xác minh OpenClaw" verify_openclaw
 }
 
 main
