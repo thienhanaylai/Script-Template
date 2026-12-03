@@ -13,6 +13,8 @@ openclaw onboard --install-daemon
 ```
 
 Onboarding cần terminal tương tác. Với CI hoặc môi trường headless, dùng tùy chọn `--no-onboard`.
+Khi chạy qua `curl | bash`, script tạo pseudo-TTY để OpenClaw vẫn nhận đúng
+terminal tương tác.
 
 ## Hệ điều hành
 
@@ -25,6 +27,10 @@ Installer chính thức hỗ trợ Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS
 - `zypper`
 
 OpenClaw hiện hỗ trợ Node.js 24.16.0+ hoặc 26.1.0+; nên dùng ít nhất 24.22.1 hoặc 26.12.1 để có các bản vá bảo mật.
+
+Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`. Nếu phiên bản hiện tại thấp
+hơn, script sẽ nâng cùng dòng LTS bằng NVM hoặc package manager hệ thống trước
+khi cài OpenClaw.
 
 ## Chạy
 

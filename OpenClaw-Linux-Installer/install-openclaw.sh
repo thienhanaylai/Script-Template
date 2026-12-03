@@ -208,6 +208,122 @@ download_installer() {
   fi
 }
 
+node_meets_security_floor() {
+  local raw_version="${1#v}"
+  local major minor patch
+
+  [[ "$raw_version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  patch="${BASH_REMATCH[3]}"
+
+  if [[ "$major" -eq 24 ]]; then
+    ((minor > 22 || (minor == 22 && patch >= 1)))
+  elif [[ "$major" -eq 26 ]]; then
+    ((minor > 12 || (minor == 12 && patch >= 1)))
+  else
+    ((major > 26 && major % 2 == 0))
+  fi
+}
+
+upgrade_node_with_nvm() {
+  local major="$1"
+  local nvm_dir="${NVM_DIR:-${HOME}/.nvm}"
+  local nvm_script="${nvm_dir}/nvm.sh"
+  local source_exit
+
+  [[ -s "$nvm_script" ]] ||
+    die "Node.js cần nâng cấp nhưng không tìm thấy nvm.sh tại ${nvm_script}."
+
+  log "INFO" "Đang nâng Node.js ${major}.x bằng nvm."
+
+  set +u
+  # shellcheck source=/dev/null
+  source "$nvm_script"
+  source_exit=$?
+  set -u
+
+  [[ "$source_exit" -eq 0 ]] ||
+    die "Không thể nạp nvm từ ${nvm_script}."
+
+  nvm install "$major" --latest-npm ||
+    die "nvm không thể cài bản Node.js ${major}.x mới nhất."
+  nvm use "$major" ||
+    die "nvm không thể kích hoạt Node.js ${major}.x."
+  nvm alias default "$major" ||
+    die "nvm không thể đặt Node.js ${major}.x làm mặc định."
+
+  hash -r
+}
+
+upgrade_system_node() {
+  log "INFO" "Đang nâng Node.js bằng package manager hệ thống."
+
+  if command -v apt-get >/dev/null 2>&1; then
+    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update
+    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade nodejs
+  elif command -v dnf >/dev/null 2>&1; then
+    run_as_root dnf upgrade -y nodejs
+  elif command -v yum >/dev/null 2>&1; then
+    run_as_root yum update -y nodejs
+  elif command -v pacman >/dev/null 2>&1; then
+    run_as_root pacman -Sy --noconfirm nodejs npm
+  elif command -v apk >/dev/null 2>&1; then
+    run_as_root apk upgrade nodejs npm
+  elif command -v zypper >/dev/null 2>&1; then
+    run_as_root zypper --non-interactive update nodejs
+  else
+    die "Không tìm thấy package manager hỗ trợ để nâng Node.js."
+  fi
+
+  hash -r
+}
+
+ensure_secure_node() {
+  local raw_version version major node_path
+
+  command -v node >/dev/null 2>&1 || {
+    log "INFO" "Node.js chưa được cài; installer chính thức sẽ cài bản an toàn."
+    return 0
+  }
+
+  raw_version="$(node --version)"
+  if node_meets_security_floor "$raw_version"; then
+    log "INFO" "Node.js đã đạt mức vá bảo mật: ${raw_version}."
+    return 0
+  fi
+
+  version="${raw_version#v}"
+  [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] ||
+    die "Không đọc được phiên bản Node.js: ${raw_version}"
+  major="${BASH_REMATCH[1]}"
+  node_path="$(command -v node)"
+
+  if [[ "$major" -ne 24 && "$major" -ne 26 ]]; then
+    log "WARN" "Node.js ${raw_version} không được hỗ trợ; installer chính thức sẽ xử lý nâng cấp."
+    return 0
+  fi
+
+  log "WARN" "Node.js ${raw_version} thấp hơn mức vá bảo mật yêu cầu."
+
+  if [[ "$OPENCLAW_DRY_RUN" -eq 1 ]]; then
+    log "INFO" "[dry-run] Sẽ nâng Node.js ${major}.x trước khi cài OpenClaw."
+    return 0
+  fi
+
+  if [[ "$node_path" == "${HOME}/.nvm/"* || -s "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" ]]; then
+    upgrade_node_with_nvm "$major"
+  else
+    upgrade_system_node
+  fi
+
+  raw_version="$(node --version)"
+  node_meets_security_floor "$raw_version" ||
+    die "Sau khi nâng cấp, Node.js vẫn là ${raw_version}. Cần Node 24.22.1+ hoặc 26.12.1+."
+
+  log "INFO" "Đã nâng Node.js lên ${raw_version} ($(command -v node))."
+}
+
 install_openclaw() {
   local args=(
     --install-method npm
@@ -231,24 +347,42 @@ install_openclaw() {
 
 run_onboarding() {
   local exit_code
+  local script_help
 
   command -v openclaw >/dev/null 2>&1 ||
     die "Không tìm thấy lệnh openclaw để chạy onboarding."
 
-  if ! exec 3</dev/tty; then
+  if ! exec 3<>/dev/tty; then
     die "Onboarding cần terminal tương tác. Dùng --no-onboard trong CI/headless."
   fi
 
   log "INFO" "Đang chạy: openclaw onboard --install-daemon"
 
-  if openclaw onboard --install-daemon <&3; then
-    exit_code=0
+  if command -v script >/dev/null 2>&1; then
+    script_help="$(script --help 2>&1 || true)"
   else
-    exit_code=$?
-    LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
+    script_help=""
   fi
 
-  exec 3<&-
+  if [[ "$script_help" == *"--return"* ]]; then
+    # util-linux script tạo pseudo-TTY nhưng vẫn chuyển output qua logger.
+    if script -q -e -c "openclaw onboard --install-daemon" /dev/null <&3; then
+      exit_code=0
+    else
+      exit_code=$?
+      LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
+    fi
+  else
+    # Fallback: chuyển cả stdin/stdout/stderr trực tiếp qua terminal.
+    if openclaw onboard --install-daemon <&3 >&3 2>&3; then
+      exit_code=0
+    else
+      exit_code=$?
+      LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
+    fi
+  fi
+
+  exec 3>&-
   return "$exit_code"
 }
 
@@ -288,14 +422,14 @@ verify_node() {
       die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 24.16.0+."
     fi
     if ((minor < 22 || (minor == 22 && patch < 1))); then
-      log "WARN" "Nên nâng Node.js lên 24.22.1+ để nhận bản vá bảo mật."
+      die "Node.js ${raw_version} chưa đạt mức vá bảo mật 24.22.1+."
     fi
   elif [[ "$major" -eq 26 ]]; then
     if ((minor < 1)); then
       die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 26.1.0+."
     fi
     if ((minor < 12 || (minor == 12 && patch < 1))); then
-      log "WARN" "Nên nâng Node.js lên 26.12.1+ để nhận bản vá bảo mật."
+      die "Node.js ${raw_version} chưa đạt mức vá bảo mật 26.12.1+."
     fi
   elif ((major > 26 && major % 2 == 0)); then
     log "WARN" "Node.js ${raw_version} là LTS mới hơn; dựa vào OpenClaw để kiểm tra tương thích."
@@ -446,8 +580,9 @@ main() {
   fi
 
   run_step "B2.1 - Chuẩn bị curl/HTTPS" install_curl
-  run_step "B2.2 - Tải installer OpenClaw chính thức" download_installer
-  run_step "B2.3 - Cài Node.js LTS và OpenClaw" install_openclaw
+  run_step "B2.2 - Kiểm tra bản vá bảo mật Node.js" ensure_secure_node
+  run_step "B2.3 - Tải installer OpenClaw chính thức" download_installer
+  run_step "B2.4 - Cài Node.js LTS và OpenClaw" install_openclaw
 
   if [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
     refresh_path
