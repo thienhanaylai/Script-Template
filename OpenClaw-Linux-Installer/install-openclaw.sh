@@ -31,11 +31,11 @@ log() {
   printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
 }
 
-# Ghi lý do lỗi đầu tiên rồi trả mã thất bại để dừng bước hiện tại.
+# Ghi lý do lỗi rồi dừng script; trap EXIT sẽ in báo cáo và gợi ý khắc phục.
 die() {
   [[ -n "$LAST_ERROR" ]] || LAST_ERROR="$*"
   log "ERROR" "$*"
-  return 1
+  exit 1
 }
 
 # Tạo file log riêng và nhân đôi output ra màn hình lẫn file.
@@ -182,7 +182,6 @@ pkg() {
     if [[ "$action" == install ]]; then cmd=(zypper --non-interactive install); else cmd=(zypper --non-interactive update); fi
   else
     die "Không tìm thấy package manager được hỗ trợ."
-    return 1
   fi
   run_as_root "${cmd[@]}" "$@"
 }
@@ -229,22 +228,12 @@ upgrade_node_with_nvm() {
   if ! source "$script"; then
     set -u
     die "Không nạp được nvm từ $script."
-    return 1
   fi
   set -u
 
-  nvm install "$major" --latest-npm || {
-    die "nvm không cài được Node.js ${major}.x."
-    return 1
-  }
-  nvm use "$major" || {
-    die "nvm không kích hoạt được Node.js ${major}.x."
-    return 1
-  }
-  nvm alias default "$major" || {
-    die "nvm không đặt được Node.js ${major}.x làm mặc định."
-    return 1
-  }
+  nvm install "$major" --latest-npm || die "nvm không cài được Node.js ${major}.x."
+  nvm use "$major" || die "nvm không kích hoạt được Node.js ${major}.x."
+  nvm alias default "$major" || die "nvm không đặt được Node.js ${major}.x làm mặc định."
   hash -r
 }
 
