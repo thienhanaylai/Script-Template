@@ -6,15 +6,37 @@ Script tự động hóa các bước:
 2. **B2:** Cài Node.js LTS được OpenClaw hỗ trợ và cài OpenClaw bằng installer chính thức.
 3. **B3:** Kiểm tra phiên bản, in kết quả; nếu lỗi sẽ hiện bước lỗi, mã thoát và đường dẫn log.
 
-Mặc định script cài `openclaw@latest` theo phương thức npm. Sau khi xác minh cài đặt thành công, script tự chạy:
+Mặc định script cài `openclaw@latest` theo phương thức npm. Sau khi xác minh cài
+đặt thành công, script tự onboarding không cần chọn:
 
 ```bash
-openclaw onboard --install-daemon
+openclaw onboard --non-interactive --accept-risk \
+  --mode local \
+  --agent-name main \
+  --auth-choice skip \
+  --gateway-bind loopback \
+  --gateway-port 18789 \
+  --install-daemon
 ```
 
-Onboarding cần terminal tương tác. Với CI hoặc môi trường headless, dùng tùy chọn `--no-onboard`.
-Khi chạy qua `curl | bash`, script tạo pseudo-TTY để OpenClaw vẫn nhận đúng
-terminal tương tác.
+Thiết lập mặc định gồm agent `main`, Gateway local chỉ bind loopback, port
+`18789`, daemon chạy bằng Node và npm làm package manager. Model/API key,
+channel, skill, web search và UI được bỏ qua để cấu hình sau.
+
+> Chế độ tự động sử dụng `--accept-risk`, tương đương chọn **Yes** tại màn hình
+> cảnh báo bảo mật trong ảnh.
+
+Để chọn provider/model sau:
+
+```bash
+openclaw onboard
+```
+
+Để chỉnh các phần cấu hình khác:
+
+```bash
+openclaw configure
+```
 
 ## Hệ điều hành
 
@@ -57,8 +79,11 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 # Cài một phiên bản cụ thể
 ./install-openclaw.sh --version 2026.12.1
 
-# Chạy onboarding tương tác (đây là mặc định)
-./install-openclaw.sh --onboard
+# Onboarding tự động (đây là mặc định)
+./install-openclaw.sh --auto-onboard
+
+# Mở wizard onboarding để chọn thủ công
+./install-openclaw.sh --interactive-onboard
 
 # Bỏ qua onboarding trong CI/headless
 ./install-openclaw.sh --no-onboard

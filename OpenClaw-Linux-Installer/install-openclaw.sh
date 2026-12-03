@@ -6,6 +6,7 @@ SCRIPT_NAME="$(basename "$0")"
 SCRIPT_STARTED_AT="$(date +%s)"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
 OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-1}"
+OPENCLAW_ONBOARD_MODE="${OPENCLAW_ONBOARD_MODE:-auto}"
 OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
 OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
 LOG_DIR="${OPENCLAW_LOG_DIR:-}"
@@ -23,7 +24,9 @@ Sử dụng:
 
 Tùy chọn:
   --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
-  --onboard              Chạy onboarding và cài daemon (mặc định)
+  --onboard              Onboarding tự động với cấu hình mặc định
+  --auto-onboard         Giống --onboard (mặc định)
+  --interactive-onboard  Mở wizard onboarding để chọn thủ công
   --no-onboard           Bỏ qua onboarding (dành cho CI/headless)
   --log-dir <thư-mục>    Thư mục lưu log
   --verbose              Hiện log chi tiết của installer chính thức
@@ -33,6 +36,7 @@ Tùy chọn:
 Biến môi trường tương đương:
   OPENCLAW_VERSION
   OPENCLAW_RUN_ONBOARD=0|1
+  OPENCLAW_ONBOARD_MODE=auto|interactive
   OPENCLAW_LOG_DIR
   OPENCLAW_INSTALL_VERBOSE=0|1
   OPENCLAW_DRY_RUN=0|1
@@ -65,8 +69,14 @@ parse_args() {
         OPENCLAW_VERSION="$2"
         shift 2
         ;;
-      --onboard)
+      --onboard|--auto-onboard)
         OPENCLAW_RUN_ONBOARD=1
+        OPENCLAW_ONBOARD_MODE=auto
+        shift
+        ;;
+      --interactive-onboard)
+        OPENCLAW_RUN_ONBOARD=1
+        OPENCLAW_ONBOARD_MODE=interactive
         shift
         ;;
       --no-onboard)
@@ -103,6 +113,8 @@ parse_args() {
 
   [[ "$OPENCLAW_RUN_ONBOARD" =~ ^[01]$ ]] ||
     die "OPENCLAW_RUN_ONBOARD chỉ nhận 0 hoặc 1."
+  [[ "$OPENCLAW_ONBOARD_MODE" =~ ^(auto|interactive)$ ]] ||
+    die "OPENCLAW_ONBOARD_MODE chỉ nhận auto hoặc interactive."
   [[ "$OPENCLAW_INSTALL_VERBOSE" =~ ^[01]$ ]] ||
     die "OPENCLAW_INSTALL_VERBOSE chỉ nhận 0 hoặc 1."
   [[ "$OPENCLAW_DRY_RUN" =~ ^[01]$ ]] ||
@@ -345,7 +357,43 @@ install_openclaw() {
   bash "$UPSTREAM_INSTALLER" "${args[@]}"
 }
 
-run_onboarding() {
+run_automatic_onboarding() {
+  local args=(
+    onboard
+    --non-interactive
+    --accept-risk
+    --mode local
+    --agent-name main
+    --auth-choice skip
+    --gateway-bind loopback
+    --gateway-port 18789
+    --install-daemon
+    --daemon-runtime node
+    --node-manager npm
+    --skip-channels
+    --skip-skills
+    --skip-search
+    --skip-ui
+    --skip-hooks
+    --skip-health
+  )
+
+  command -v openclaw >/dev/null 2>&1 ||
+    die "Không tìm thấy lệnh openclaw để chạy onboarding."
+
+  log "WARN" "Tự động chấp nhận cảnh báo bảo mật OpenClaw (--accept-risk)."
+  log "INFO" "Cấu hình mặc định: agent=main, gateway=local, bind=loopback, port=18789."
+  log "INFO" "Bỏ qua model/auth để cấu hình sau bằng: openclaw onboard"
+
+  if openclaw "${args[@]}"; then
+    log "INFO" "Onboarding tự động và cài daemon hoàn tất."
+  else
+    LAST_ERROR_COMMAND="openclaw onboard --non-interactive --accept-risk"
+    return 1
+  fi
+}
+
+run_interactive_onboarding() {
   local exit_code
   local script_help
 
@@ -384,6 +432,17 @@ run_onboarding() {
 
   exec 3>&-
   return "$exit_code"
+}
+
+run_onboarding() {
+  case "$OPENCLAW_ONBOARD_MODE" in
+    auto)
+      run_automatic_onboarding
+      ;;
+    interactive)
+      run_interactive_onboarding
+      ;;
+  esac
 }
 
 refresh_path() {
@@ -523,7 +582,12 @@ print_summary() {
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
-    printf 'Onboarding  : Đã chạy openclaw onboard --install-daemon\n'
+    if [[ "$OPENCLAW_ONBOARD_MODE" == "auto" ]]; then
+      printf 'Onboarding : Tự động, agent main, Gateway local port 18789\n'
+      printf 'Model/Auth : Chưa cấu hình; chạy openclaw onboard khi cần\n'
+    else
+      printf 'Onboarding : Đã chạy wizard tương tác và cài daemon\n'
+    fi
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
     printf 'Tiếp theo  : openclaw onboard --install-daemon\n'
   fi
