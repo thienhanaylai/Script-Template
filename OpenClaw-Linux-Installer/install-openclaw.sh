@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 
+# Chế độ an toàn: dừng khi lệnh lỗi, biến chưa khai báo hoặc pipeline thất bại;
+# ERR trap được kế thừa trong hàm và subshell để ghi đúng vị trí lỗi.
 set -Eeuo pipefail
 
+# Cấu hình cố định: script luôn cài bản mới nhất, yêu cầu tối thiểu 768 MB
+# dung lượng trống và cảnh báo khi tổng RAM khả dụng + swap dưới 768 MB.
 SCRIPT_STARTED_AT="$(date +%s)"
 TARGET_VERSION="latest"
 MIN_FREE_MB=768
 WARN_MEMORY_MB=768
+
+# Trạng thái dùng chung để ghi log, dọn file tạm và in lỗi chính xác khi thoát.
 LOG_FILE=""
 WORK_DIR=""
 UPSTREAM_INSTALLER=""
@@ -13,12 +19,14 @@ LAST_STEP="Khởi tạo"
 LAST_ERROR_COMMAND=""
 LAST_ERROR_LINE=""
 
+# In một dòng log có thời gian, cấp độ và nội dung.
 log() {
   local level="$1"
   shift
   printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
 }
 
+# Ghi nhận nguyên nhân lỗi đầu tiên rồi trả về mã thất bại.
 die() {
   if [[ -z "$LAST_ERROR_COMMAND" ]]; then
     LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
@@ -28,6 +36,8 @@ die() {
   return 1
 }
 
+# Tạo file log riêng cho lần chạy hiện tại và chuyển toàn bộ stdout/stderr
+# đồng thời ra màn hình và vào file bằng tee.
 init_logging() {
   local timestamp log_dir
   timestamp="$(date '+%Y%m%d-%H%M%S')"
@@ -53,6 +63,7 @@ init_logging() {
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
+# Đọc tên hệ điều hành thân thiện từ /etc/os-release.
 os_name() {
   if [[ -r /etc/os-release ]]; then
     (
@@ -65,11 +76,13 @@ os_name() {
   fi
 }
 
+# Trả về dung lượng còn trống của một filesystem theo đơn vị MB.
 available_mb() {
   local path="$1"
   df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
 }
 
+# Dừng cài đặt sớm nếu filesystem không đủ dung lượng tối thiểu.
 check_free_space() {
   local label="$1"
   local path="$2"
@@ -88,6 +101,8 @@ check_free_space() {
   log "INFO" "Dung lượng trống ${label}: ${free_mb} MB (${path})"
 }
 
+# Kiểm tra trước khi cài: HOME/TMPDIR, quyền ghi, kiến trúc CPU, dung lượng,
+# RAM/swap, npm global prefix và môi trường musl/Alpine.
 preflight_environment() {
   local arch temp_dir state_dir memory_mb swap_mb usable_memory_mb npm_prefix ldd_info
 
@@ -157,6 +172,7 @@ preflight_environment() {
   fi
 }
 
+# Chạy lệnh cần quyền quản trị: dùng trực tiếp khi là root, nếu không dùng sudo.
 run_as_root() {
   if [[ "$EUID" -eq 0 ]]; then
     "$@"
@@ -167,6 +183,7 @@ run_as_root() {
   fi
 }
 
+# Cài curl và CA certificates bằng package manager sẵn có nếu máy chưa có curl.
 install_curl() {
   command -v curl >/dev/null 2>&1 && return 0
 
@@ -193,6 +210,8 @@ install_curl() {
     die "Đã chạy package manager nhưng curl vẫn chưa khả dụng."
 }
 
+# Tải installer chính thức của OpenClaw qua HTTPS vào thư mục tạm.
+# Kết nối được retry và có timeout để tránh treo vô thời hạn.
 download_installer() {
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-install.XXXXXXXX")"
   UPSTREAM_INSTALLER="${WORK_DIR}/openclaw-install.sh"
@@ -219,6 +238,7 @@ download_installer() {
   fi
 }
 
+# Kiểm tra Node.js có đạt mức vá bảo mật yêu cầu hay không.
 node_meets_security_floor() {
   local raw_version="${1#v}"
   local major minor patch
@@ -237,6 +257,7 @@ node_meets_security_floor() {
   fi
 }
 
+# Nâng Node.js cùng dòng phiên bản bằng NVM và đặt làm phiên bản mặc định.
 upgrade_node_with_nvm() {
   local major="$1"
   local nvm_dir="${NVM_DIR:-${HOME}/.nvm}"
@@ -267,6 +288,7 @@ upgrade_node_with_nvm() {
   hash -r
 }
 
+# Nâng Node.js bằng package manager của hệ điều hành khi không dùng NVM.
 upgrade_system_node() {
   log "INFO" "Đang nâng Node.js bằng package manager hệ thống."
 
@@ -290,6 +312,9 @@ upgrade_system_node() {
   hash -r
 }
 
+# Phát hiện Node.js hiện tại và nâng cấp nếu phiên bản chưa đạt mức bảo mật.
+# Nếu Node chưa tồn tại hoặc thuộc dòng không hỗ trợ, installer chính thức
+# sẽ đảm nhiệm việc cài runtime phù hợp.
 ensure_secure_node() {
   local raw_version version major node_path
 
@@ -330,6 +355,8 @@ ensure_secure_node() {
   log "INFO" "Đã nâng Node.js lên ${raw_version} ($(command -v node))."
 }
 
+# Gọi installer chính thức với cấu hình cố định:
+# npm + latest + verify + không prompt + không onboarding.
 install_openclaw() {
   local args=(
     --install-method npm
@@ -344,6 +371,7 @@ install_openclaw() {
     bash "$UPSTREAM_INSTALLER" "${args[@]}"
 }
 
+# Làm mới PATH sau khi installer có thể đã tạo npm prefix hoặc binary mới.
 refresh_path() {
   local npm_prefix=""
   export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${PATH}"
@@ -358,6 +386,7 @@ refresh_path() {
   hash -r
 }
 
+# Xác minh Node.js sau cài đặt và từ chối phiên bản quá cũ/không hỗ trợ.
 verify_node() {
   local raw_version version major minor patch
 
@@ -398,6 +427,7 @@ verify_node() {
   log "INFO" "Node.js hợp lệ: ${raw_version} ($(command -v node))"
 }
 
+# Xác minh lệnh openclaw tồn tại và đọc được phiên bản.
 verify_openclaw() {
   local version
 
@@ -411,6 +441,7 @@ verify_openclaw() {
   log "INFO" "OpenClaw hợp lệ: ${version} ($(command -v openclaw))"
 }
 
+# Chạy một công việc, tự đo thời gian và lưu tên bước nếu có lỗi.
 run_step() {
   local name="$1"
   shift
@@ -435,6 +466,7 @@ run_step() {
   fi
 }
 
+# Chạy lệnh lấy phiên bản; trả về mô tả thay thế nếu lệnh không tồn tại/lỗi.
 value_or_na() {
   local command_name="$1"
   shift
@@ -446,15 +478,19 @@ value_or_na() {
   fi
 }
 
+# Kiểm tra file log có chứa một mẫu lỗi hay không.
 log_contains() {
   local pattern="$1"
   [[ -r "$LOG_FILE" ]] && LC_ALL=C grep -Eiq -- "$pattern" "$LOG_FILE"
 }
 
+# In một dòng hướng dẫn khắc phục trong bảng kết quả.
 print_failure_hint() {
   printf 'Gợi ý      : %s\n' "$1"
 }
 
+# Phân tích log để đưa ra hướng xử lý cho các lỗi phổ biến như quyền truy cập,
+# hết dung lượng/RAM, mạng/DNS/TLS, npm cache, package lock và PATH.
 print_failure_diagnosis() {
   local found=0
 
@@ -521,6 +557,8 @@ print_failure_diagnosis() {
   fi
 }
 
+# In trạng thái cuối cùng, phiên bản đã cài, tổng thời gian, đường dẫn log
+# và chẩn đoán khi có lỗi.
 print_summary() {
   local exit_code="$1"
   local elapsed status node_result npm_result openclaw_result
@@ -561,6 +599,7 @@ print_summary() {
   printf '%s\n' '======================================================='
 }
 
+# Trap ERR: giữ lại dòng và lệnh gây lỗi đầu tiên để hiển thị ở cuối.
 on_error() {
   local exit_code="$1"
   local line="$2"
@@ -574,6 +613,7 @@ on_error() {
   log "ERROR" "Lỗi tại dòng ${line}, exit=${exit_code}: ${command}"
 }
 
+# Trap EXIT: in kết quả, xóa thư mục tải tạm và giữ nguyên exit code.
 on_exit() {
   local exit_code="$?"
 
@@ -589,6 +629,8 @@ on_exit() {
   exit "$exit_code"
 }
 
+# Luồng chính: khởi tạo log, kiểm tra Linux/tài nguyên, chuẩn bị Node.js,
+# tải và chạy installer, sau đó xác minh kết quả. Không chạy onboarding.
 main() {
   if [[ -z "${HOME:-}" ]]; then
     printf 'Lỗi: biến HOME chưa được thiết lập.\n' >&2
