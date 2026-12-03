@@ -9,6 +9,8 @@ OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-0}"
 OPENCLAW_ONBOARD_MODE="${OPENCLAW_ONBOARD_MODE:-auto}"
 OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
 OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
+OPENCLAW_MIN_FREE_MB="${OPENCLAW_MIN_FREE_MB:-768}"
+OPENCLAW_WARN_MEMORY_MB="${OPENCLAW_WARN_MEMORY_MB:-768}"
 LOG_DIR="${OPENCLAW_LOG_DIR:-}"
 LOG_FILE=""
 WORK_DIR=""
@@ -40,6 +42,8 @@ Biến môi trường tương đương:
   OPENCLAW_LOG_DIR
   OPENCLAW_INSTALL_VERBOSE=0|1
   OPENCLAW_DRY_RUN=0|1
+  OPENCLAW_MIN_FREE_MB=768
+  OPENCLAW_WARN_MEMORY_MB=768
 EOF
 }
 
@@ -119,6 +123,10 @@ parse_args() {
     die "OPENCLAW_INSTALL_VERBOSE chỉ nhận 0 hoặc 1."
   [[ "$OPENCLAW_DRY_RUN" =~ ^[01]$ ]] ||
     die "OPENCLAW_DRY_RUN chỉ nhận 0 hoặc 1."
+  [[ "$OPENCLAW_MIN_FREE_MB" =~ ^[0-9]+$ ]] ||
+    die "OPENCLAW_MIN_FREE_MB phải là số nguyên không âm."
+  [[ "$OPENCLAW_WARN_MEMORY_MB" =~ ^[0-9]+$ ]] ||
+    die "OPENCLAW_WARN_MEMORY_MB phải là số nguyên không âm."
 }
 
 init_logging() {
@@ -158,6 +166,125 @@ os_name() {
   else
     uname -s
   fi
+}
+
+available_mb() {
+  local path="$1"
+  df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
+}
+
+check_free_space() {
+  local label="$1"
+  local path="$2"
+  local free_mb
+
+  free_mb="$(available_mb "$path")"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || {
+    log "WARN" "Không đọc được dung lượng trống của ${label}: ${path}"
+    return 0
+  }
+
+  if ((free_mb < OPENCLAW_MIN_FREE_MB)); then
+    die "${label} chỉ còn ${free_mb} MB; cần ít nhất ${OPENCLAW_MIN_FREE_MB} MB để cài đặt an toàn."
+  fi
+
+  log "INFO" "Dung lượng trống ${label}: ${free_mb} MB (${path})"
+}
+
+prepare_systemd_user_environment() {
+  local runtime_dir
+  runtime_dir="/run/user/$(id -u)"
+
+  [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]] || return 0
+  command -v systemctl >/dev/null 2>&1 || {
+    log "WARN" "Không tìm thấy systemctl; tùy chọn cài Gateway daemon có thể không hoạt động."
+    return 0
+  }
+
+  if [[ -z "${XDG_RUNTIME_DIR:-}" && -d "$runtime_dir" ]]; then
+    export XDG_RUNTIME_DIR="$runtime_dir"
+    log "INFO" "Đã đặt XDG_RUNTIME_DIR=${runtime_dir} cho systemd user."
+  fi
+
+  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "${runtime_dir}/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=${runtime_dir}/bus"
+  fi
+
+  if ! systemctl --user show-environment >/dev/null 2>&1; then
+    log "WARN" "systemd user chưa khả dụng; cài OpenClaw vẫn tiếp tục nhưng bước cài daemon có thể thất bại."
+    log "WARN" "Trên VPS, thường cần: sudo loginctl enable-linger \"$(id -un)\""
+  fi
+}
+
+preflight_environment() {
+  local arch temp_dir state_dir memory_mb swap_mb usable_memory_mb npm_prefix ldd_info
+
+  [[ -n "${HOME:-}" ]] || die "Biến HOME chưa được thiết lập."
+  [[ -d "$HOME" ]] || die "Thư mục HOME không tồn tại: ${HOME}"
+  [[ -r "$HOME" && -w "$HOME" && -x "$HOME" ]] ||
+    die "Thư mục HOME phải cho phép đọc, ghi và truy cập: ${HOME}"
+
+  temp_dir="${TMPDIR:-/tmp}"
+  [[ -d "$temp_dir" ]] || die "Thư mục tạm không tồn tại: ${temp_dir}"
+  [[ -w "$temp_dir" && -x "$temp_dir" ]] ||
+    die "Thư mục tạm không ghi được: ${temp_dir}"
+
+  state_dir="${OPENCLAW_HOME:-${HOME}/.openclaw}"
+  if [[ -e "$state_dir" && ! -d "$state_dir" ]]; then
+    die "Đường dẫn state OpenClaw tồn tại nhưng không phải thư mục: ${state_dir}"
+  fi
+  if [[ -d "$state_dir" && ! -w "$state_dir" ]]; then
+    die "Thư mục state OpenClaw không ghi được: ${state_dir}"
+  fi
+
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64|aarch64|arm64)
+      log "INFO" "Kiến trúc được hỗ trợ: ${arch}"
+      ;;
+    armv6*|armv7*)
+      die "OpenClaw/Node.js hiện không hỗ trợ Linux ARM 32-bit (${arch}); cần hệ điều hành 64-bit."
+      ;;
+    *)
+      log "WARN" "Kiến trúc ${arch} chưa nằm trong danh sách x64/ARM64 được kiểm chứng."
+      ;;
+  esac
+
+  check_free_space "HOME" "$HOME"
+  if [[ "$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { print $1 }')" != \
+        "$(df -P "$temp_dir" 2>/dev/null | awk 'NR == 2 { print $1 }')" ]]; then
+    check_free_space "thư mục tạm" "$temp_dir"
+  fi
+
+  if [[ -r /proc/meminfo ]]; then
+    memory_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
+    swap_mb="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo)"
+    memory_mb="${memory_mb:-0}"
+    swap_mb="${swap_mb:-0}"
+    usable_memory_mb=$((memory_mb + swap_mb))
+    if ((usable_memory_mb < OPENCLAW_WARN_MEMORY_MB)); then
+      log "WARN" "RAM khả dụng + swap chỉ khoảng ${usable_memory_mb} MB; npm có thể bị hệ thống dừng do thiếu bộ nhớ."
+    else
+      log "INFO" "RAM khả dụng + swap: khoảng ${usable_memory_mb} MB."
+    fi
+  fi
+
+  if [[ "$EUID" -ne 0 ]] && command -v npm >/dev/null 2>&1; then
+    npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+    if [[ -n "$npm_prefix" && -d "$npm_prefix" && ! -w "$npm_prefix" ]]; then
+      log "WARN" "npm global prefix không ghi được: ${npm_prefix}"
+      log "INFO" "Installer chính thức sẽ thử chuyển sang prefix của user."
+    fi
+  fi
+
+  if command -v ldd >/dev/null 2>&1; then
+    ldd_info="$(ldd --version 2>&1 || true)"
+    if grep -qi musl <<<"$ldd_info"; then
+      log "WARN" "Phát hiện Linux musl/Alpine; installer sẽ kiểm tra thêm Node.js và SQLite."
+    fi
+  fi
+
+  prepare_systemd_user_environment
 }
 
 run_as_root() {
@@ -206,7 +333,9 @@ download_installer() {
     --silent \
     --show-error \
     --retry 3 \
+    --retry-delay 2 \
     --connect-timeout 20 \
+    --max-time 120 \
     --proto '=https' \
     --tlsv1.2 \
     https://openclaw.ai/install.sh \
@@ -547,6 +676,91 @@ value_or_na() {
   fi
 }
 
+log_contains() {
+  local pattern="$1"
+  [[ -r "$LOG_FILE" ]] && LC_ALL=C grep -Eiq -- "$pattern" "$LOG_FILE"
+}
+
+print_failure_hint() {
+  printf 'Gợi ý      : %s\n' "$1"
+}
+
+print_failure_diagnosis() {
+  local found=0
+
+  if log_contains 'Failed to connect to bus|systemctl --user.*(failed|unavailable|error)|systemd user services unavailable|XDG_RUNTIME_DIR.*(unset|missing|required)|DBUS_SESSION_BUS_ADDRESS.*(unset|missing|required)'; then
+    print_failure_hint "Daemon không truy cập được systemd user. Thử: sudo loginctl enable-linger \"$(id -un)\"; đăng nhập lại rồi chạy openclaw gateway install."
+    found=1
+  fi
+
+  if log_contains 'EACCES|EPERM|Permission denied|permission denied'; then
+    print_failure_hint "Kiểm tra quyền HOME/state và npm prefix bằng: npm prefix -g. Không chạy toàn bộ installer bằng sudo; dùng prefix user nếu cần."
+    found=1
+  fi
+
+  if log_contains 'ENOSPC|No space left on device|not enough space|insufficient space'; then
+    print_failure_hint "Giải phóng dung lượng trên HOME, npm cache và TMPDIR; kiểm tra bằng: df -h \"\$HOME\" \"${TMPDIR:-/tmp}\"."
+    found=1
+  fi
+
+  if log_contains 'ENOMEM|heap out of memory|JavaScript heap|(^|[^A-Za-z])Killed([^A-Za-z]|$)|exit (code )?137'; then
+    print_failure_hint "Tiến trình có thể thiếu RAM. Đóng ứng dụng khác hoặc thêm swap rồi chạy lại."
+    found=1
+  fi
+
+  if log_contains 'Could not resolve host|Temporary failure in name resolution|EAI_AGAIN|ENOTFOUND'; then
+    print_failure_hint "Kiểm tra DNS và kết nối tới openclaw.ai, registry.npmjs.org."
+    found=1
+  elif log_contains 'ECONNRESET|ETIMEDOUT|network timeout|Failed to connect|Connection timed out|socket hang up'; then
+    print_failure_hint "Kiểm tra Internet, proxy/firewall và cấu hình npm proxy; sau đó chạy lại."
+    found=1
+  fi
+
+  if log_contains 'certificate problem|CERT_|unable to get local issuer|SSL certificate|TLS (handshake|error)|self.signed certificate|certificate verify'; then
+    print_failure_hint "Kiểm tra ngày giờ hệ thống và cài/cập nhật gói ca-certificates."
+    found=1
+  fi
+
+  if log_contains 'ETARGET|E404|No matching version|notarget'; then
+    print_failure_hint "Phiên bản/tag hoặc npm registry không hợp lệ. Kiểm tra: npm view openclaw@\"${OPENCLAW_VERSION}\" version."
+    found=1
+  fi
+
+  if log_contains 'EINTEGRITY|integrity checksum|checksum.*(failed|mismatch)'; then
+    print_failure_hint "Cache hoặc gói tải về lỗi. Chạy npm cache verify, kiểm tra registry rồi thử lại."
+    found=1
+  fi
+
+  if log_contains 'Could not get lock|Unable to acquire the dpkg frontend lock|/var/lib/(dpkg|apt)/.*lock|another app is currently holding'; then
+    print_failure_hint "Package manager đang bị khóa bởi tiến trình khác. Chờ apt/dnf/yum hoàn tất rồi chạy lại; không xóa lock khi tiến trình còn hoạt động."
+    found=1
+  fi
+
+  if log_contains 'node-gyp|sharp.*(build|install).*failed|g\+\+.*not found|make.*not found|C\+\+ compiler'; then
+    print_failure_hint "Native dependency cần build tool. Cài build-essential (Debian/Ubuntu) hoặc Development Tools (RPM) rồi thử lại."
+    found=1
+  fi
+
+  if log_contains 'openclaw: command not found|openclaw.*not found in PATH|Không tìm thấy lệnh openclaw'; then
+    print_failure_hint "Thêm npm global bin vào PATH: export PATH=\"\$(npm prefix -g)/bin:\$PATH\" rồi mở terminal mới."
+    found=1
+  fi
+
+  if log_contains 'EADDRINUSE|address already in use|port 18789.*(use|busy|occupied)'; then
+    print_failure_hint "Port Gateway 18789 đang được dùng. Kiểm tra bằng ss -ltnp hoặc dừng Gateway cũ trước khi cài daemon."
+    found=1
+  fi
+
+  if log_contains 'SQLite.*(unsafe|unsupported|too old)|WAL-reset'; then
+    print_failure_hint "Node.js đang liên kết SQLite không tương thích. Dùng Node chính thức/NVM hoặc host glibc theo hướng dẫn OpenClaw."
+    found=1
+  fi
+
+  if ((found == 0)); then
+    print_failure_hint "Xem 100 dòng log cuối ở lệnh bên trên; chạy lại với --verbose nếu chưa thấy nguyên nhân."
+  fi
+}
+
 print_summary() {
   local exit_code="$1"
   local elapsed status node_result npm_result openclaw_result
@@ -581,6 +795,7 @@ print_summary() {
     [[ -n "$LAST_ERROR_COMMAND" ]] &&
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
+    print_failure_diagnosis
   elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
     if [[ "$OPENCLAW_ONBOARD_MODE" == "auto" ]]; then
       printf 'Onboarding : Tự động chọn Skip for now, không hỏi tương tác\n'
@@ -627,6 +842,12 @@ on_exit() {
 
 main() {
   parse_args "$@"
+
+  if [[ -z "${HOME:-}" ]]; then
+    printf 'Lỗi: biến HOME chưa được thiết lập.\n' >&2
+    exit 1
+  fi
+
   init_logging
 
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
@@ -645,6 +866,7 @@ main() {
     log "WARN" "Script đang chạy bằng root; OpenClaw sẽ được cài cho tài khoản root."
   fi
 
+  run_step "Kiểm tra môi trường và tài nguyên" preflight_environment
   run_step "Chuẩn bị curl/HTTPS" install_curl
   run_step "Kiểm tra bản vá bảo mật Node.js" ensure_secure_node
   run_step "Tải installer OpenClaw chính thức" download_installer

@@ -106,6 +106,42 @@ OPENCLAW_LOG_DIR="$HOME/logs/openclaw" \
 ./install-openclaw.sh
 ```
 
+Ngưỡng kiểm tra tài nguyên có thể thay đổi khi cần:
+
+```bash
+OPENCLAW_MIN_FREE_MB=1024 \
+OPENCLAW_WARN_MEMORY_MB=1024 \
+./install-openclaw.sh
+```
+
+## Kiểm tra lỗi cài đặt
+
+Trước khi tải gói, script kiểm tra:
+
+- `HOME`, thư mục state và thư mục tạm có tồn tại và ghi được.
+- Kiến trúc CPU; Linux ARM 32-bit bị từ chối, x64 và ARM64 được hỗ trợ.
+- Dung lượng trống tại `HOME` và `TMPDIR` (mặc định yêu cầu ít nhất `768 MB`).
+- RAM khả dụng cộng swap (cảnh báo nếu thấp hơn `768 MB`).
+- Quyền ghi npm global prefix.
+- Môi trường `systemd --user` khi bật tùy chọn cài daemon.
+- Linux musl/Alpine để cảnh báo về kiểm tra Node.js/SQLite bổ sung.
+
+Khi cài thất bại, script đọc log và in cách xử lý phù hợp cho các nhóm lỗi:
+
+- Quyền truy cập npm/state (`EACCES`, `EPERM`).
+- Hết dung lượng (`ENOSPC`) hoặc thiếu RAM/OOM.
+- DNS, mất kết nối, timeout, proxy, TLS và chứng chỉ.
+- Phiên bản không tồn tại (`ETARGET`, `E404`) hoặc checksum (`EINTEGRITY`).
+- Package manager đang bị khóa.
+- Thiếu build tool cho native dependency.
+- `openclaw` chưa có trong `PATH`.
+- Port Gateway `18789` đang được sử dụng.
+- `systemd --user` không hoạt động trên VPS/headless.
+- Node.js liên kết phiên bản SQLite không tương thích.
+
+Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem log và chạy lại với
+`--verbose`.
+
 ## Log và mã thoát
 
 - User thường: `~/.local/state/openclaw-installer/`
