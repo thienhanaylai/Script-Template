@@ -1,0 +1,435 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+SCRIPT_NAME="$(basename "$0")"
+SCRIPT_STARTED_AT="$(date +%s)"
+OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
+OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-0}"
+OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
+OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
+LOG_DIR="${OPENCLAW_LOG_DIR:-}"
+LOG_FILE=""
+WORK_DIR=""
+UPSTREAM_INSTALLER=""
+LAST_STEP="Khởi tạo"
+LAST_ERROR_COMMAND=""
+LAST_ERROR_LINE=""
+
+usage() {
+  cat <<EOF
+Sử dụng:
+  ./${SCRIPT_NAME} [tùy chọn]
+
+Tùy chọn:
+  --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
+  --onboard              Chạy onboarding tương tác sau khi cài
+  --log-dir <thư-mục>    Thư mục lưu log
+  --verbose              Hiện log chi tiết của installer chính thức
+  --dry-run              Chỉ kiểm tra và mô phỏng, không cài đặt
+  -h, --help             Hiện trợ giúp
+
+Biến môi trường tương đương:
+  OPENCLAW_VERSION
+  OPENCLAW_RUN_ONBOARD=0|1
+  OPENCLAW_LOG_DIR
+  OPENCLAW_INSTALL_VERBOSE=0|1
+  OPENCLAW_DRY_RUN=0|1
+EOF
+}
+
+log() {
+  local level="$1"
+  shift
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
+}
+
+die() {
+  if [[ -z "$LAST_ERROR_COMMAND" ]]; then
+    LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
+    LAST_ERROR_COMMAND="$*"
+  fi
+  log "ERROR" "$*"
+  return 1
+}
+
+parse_args() {
+  while (($# > 0)); do
+    case "$1" in
+      --version)
+        [[ $# -ge 2 ]] || {
+          printf 'Lỗi: --version cần một giá trị.\n' >&2
+          exit 2
+        }
+        OPENCLAW_VERSION="$2"
+        shift 2
+        ;;
+      --onboard)
+        OPENCLAW_RUN_ONBOARD=1
+        shift
+        ;;
+      --log-dir)
+        [[ $# -ge 2 ]] || {
+          printf 'Lỗi: --log-dir cần một giá trị.\n' >&2
+          exit 2
+        }
+        LOG_DIR="$2"
+        shift 2
+        ;;
+      --verbose)
+        OPENCLAW_INSTALL_VERBOSE=1
+        shift
+        ;;
+      --dry-run)
+        OPENCLAW_DRY_RUN=1
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        printf 'Lỗi: tùy chọn không hợp lệ: %s\n\n' "$1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+  done
+
+  [[ "$OPENCLAW_RUN_ONBOARD" =~ ^[01]$ ]] ||
+    die "OPENCLAW_RUN_ONBOARD chỉ nhận 0 hoặc 1."
+  [[ "$OPENCLAW_INSTALL_VERBOSE" =~ ^[01]$ ]] ||
+    die "OPENCLAW_INSTALL_VERBOSE chỉ nhận 0 hoặc 1."
+  [[ "$OPENCLAW_DRY_RUN" =~ ^[01]$ ]] ||
+    die "OPENCLAW_DRY_RUN chỉ nhận 0 hoặc 1."
+}
+
+init_logging() {
+  local timestamp
+  timestamp="$(date '+%Y%m%d-%H%M%S')"
+
+  if [[ -z "$LOG_DIR" ]]; then
+    if [[ "${EUID}" -eq 0 ]]; then
+      LOG_DIR="/var/log/openclaw-installer"
+    else
+      LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/openclaw-installer"
+    fi
+  fi
+
+  umask 077
+  mkdir -p "$LOG_DIR" || {
+    printf 'Không thể tạo thư mục log: %s\n' "$LOG_DIR" >&2
+    exit 1
+  }
+
+  LOG_FILE="${LOG_DIR}/install-${timestamp}-$$.log"
+  touch "$LOG_FILE" || {
+    printf 'Không thể tạo file log: %s\n' "$LOG_FILE" >&2
+    exit 1
+  }
+
+  exec > >(tee -a "$LOG_FILE") 2>&1
+}
+
+os_name() {
+  if [[ -r /etc/os-release ]]; then
+    (
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}"
+    )
+  else
+    uname -s
+  fi
+}
+
+run_as_root() {
+  if [[ "$EUID" -eq 0 ]]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    die "Cần quyền root để cài gói hệ thống nhưng không tìm thấy sudo."
+  fi
+}
+
+install_curl() {
+  command -v curl >/dev/null 2>&1 && return 0
+
+  log "WARN" "Không tìm thấy curl; đang cài curl và CA certificates."
+
+  if command -v apt-get >/dev/null 2>&1; then
+    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update
+    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y curl ca-certificates
+  elif command -v dnf >/dev/null 2>&1; then
+    run_as_root dnf install -y curl ca-certificates
+  elif command -v yum >/dev/null 2>&1; then
+    run_as_root yum install -y curl ca-certificates
+  elif command -v pacman >/dev/null 2>&1; then
+    run_as_root pacman -Sy --noconfirm --needed curl ca-certificates
+  elif command -v apk >/dev/null 2>&1; then
+    run_as_root apk add --no-cache curl ca-certificates
+  elif command -v zypper >/dev/null 2>&1; then
+    run_as_root zypper --non-interactive install curl ca-certificates
+  else
+    die "Không tìm thấy package manager được hỗ trợ để cài curl."
+  fi
+
+  command -v curl >/dev/null 2>&1 ||
+    die "Đã chạy package manager nhưng curl vẫn chưa khả dụng."
+}
+
+download_installer() {
+  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-install.XXXXXXXX")"
+  UPSTREAM_INSTALLER="${WORK_DIR}/openclaw-install.sh"
+
+  curl \
+    --fail \
+    --location \
+    --silent \
+    --show-error \
+    --retry 3 \
+    --connect-timeout 20 \
+    --proto '=https' \
+    --tlsv1.2 \
+    https://openclaw.ai/install.sh \
+    --output "$UPSTREAM_INSTALLER"
+
+  [[ -s "$UPSTREAM_INSTALLER" ]] ||
+    die "Installer tải về bị rỗng."
+
+  if command -v sha256sum >/dev/null 2>&1; then
+    log "INFO" "SHA-256 installer: $(sha256sum "$UPSTREAM_INSTALLER" | awk '{print $1}')"
+  fi
+}
+
+install_openclaw() {
+  local args=(
+    --install-method npm
+    --version "$OPENCLAW_VERSION"
+    --verify
+  )
+
+  if [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
+    [[ -t 0 && -t 1 ]] ||
+      die "--onboard cần chạy trong terminal tương tác."
+    args+=(--onboard)
+  else
+    args+=(--no-prompt --no-onboard)
+  fi
+
+  if [[ "$OPENCLAW_INSTALL_VERBOSE" -eq 1 ]]; then
+    args+=(--verbose)
+    export OPENCLAW_NPM_LOGLEVEL=notice
+  fi
+
+  if [[ "$OPENCLAW_DRY_RUN" -eq 1 ]]; then
+    args+=(--dry-run)
+  fi
+
+  bash "$UPSTREAM_INSTALLER" "${args[@]}"
+}
+
+refresh_path() {
+  local npm_prefix=""
+  export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${PATH}"
+
+  if command -v npm >/dev/null 2>&1; then
+    npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+    if [[ -n "$npm_prefix" && -d "${npm_prefix}/bin" ]]; then
+      export PATH="${npm_prefix}/bin:${PATH}"
+    fi
+  fi
+
+  hash -r
+}
+
+verify_node() {
+  local raw_version version major minor patch
+
+  command -v node >/dev/null 2>&1 ||
+    die "Không tìm thấy lệnh node sau khi cài đặt."
+
+  raw_version="$(node --version)"
+  version="${raw_version#v}"
+
+  if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    die "Không đọc được phiên bản Node.js: ${raw_version}"
+  fi
+
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  patch="${BASH_REMATCH[3]}"
+
+  if [[ "$major" -eq 24 ]]; then
+    if ((minor < 16)); then
+      die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 24.16.0+."
+    fi
+    if ((minor < 22 || (minor == 22 && patch < 1))); then
+      log "WARN" "Nên nâng Node.js lên 24.22.1+ để nhận bản vá bảo mật."
+    fi
+  elif [[ "$major" -eq 26 ]]; then
+    if ((minor < 1)); then
+      die "Node.js ${raw_version} quá cũ; OpenClaw cần Node 26.1.0+."
+    fi
+    if ((minor < 12 || (minor == 12 && patch < 1))); then
+      log "WARN" "Nên nâng Node.js lên 26.12.1+ để nhận bản vá bảo mật."
+    fi
+  elif ((major > 26 && major % 2 == 0)); then
+    log "WARN" "Node.js ${raw_version} là LTS mới hơn; dựa vào OpenClaw để kiểm tra tương thích."
+  else
+    die "Node.js ${raw_version} không thuộc dòng LTS được OpenClaw hỗ trợ."
+  fi
+
+  log "INFO" "Node.js hợp lệ: ${raw_version} ($(command -v node))"
+}
+
+verify_openclaw() {
+  local version
+
+  command -v openclaw >/dev/null 2>&1 ||
+    die "Không tìm thấy lệnh openclaw sau khi cài đặt."
+
+  version="$(openclaw --version)"
+  [[ -n "$version" ]] ||
+    die "Lệnh openclaw --version không trả về kết quả."
+
+  log "INFO" "OpenClaw hợp lệ: ${version} ($(command -v openclaw))"
+}
+
+run_step() {
+  local name="$1"
+  shift
+  local started_at elapsed exit_code
+
+  LAST_STEP="$name"
+  started_at="$(date +%s)"
+  log "INFO" "Bắt đầu: ${name}"
+
+  if "$@"; then
+    elapsed=$(( $(date +%s) - started_at ))
+    log "INFO" "Hoàn tất: ${name} (${elapsed}s)"
+  else
+    exit_code=$?
+    elapsed=$(( $(date +%s) - started_at ))
+    if [[ -z "$LAST_ERROR_COMMAND" ]]; then
+      LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
+      LAST_ERROR_COMMAND="Bước thất bại: ${name}"
+    fi
+    log "ERROR" "Thất bại: ${name} (${elapsed}s, exit=${exit_code})"
+    return "$exit_code"
+  fi
+}
+
+value_or_na() {
+  local command_name="$1"
+  shift
+
+  if command -v "$command_name" >/dev/null 2>&1; then
+    "$@" 2>/dev/null || printf 'có lệnh nhưng không đọc được phiên bản'
+  else
+    printf 'chưa cài/không tìm thấy trong PATH'
+  fi
+}
+
+print_summary() {
+  local exit_code="$1"
+  local elapsed status node_result npm_result openclaw_result
+
+  elapsed=$(( $(date +%s) - SCRIPT_STARTED_AT ))
+  node_result="$(value_or_na node node --version)"
+  npm_result="$(value_or_na npm npm --version)"
+  openclaw_result="$(value_or_na openclaw openclaw --version)"
+
+  if [[ "$OPENCLAW_DRY_RUN" -eq 1 && "$exit_code" -eq 0 ]]; then
+    status="MÔ PHỎNG THÀNH CÔNG (chưa thay đổi hệ thống)"
+  elif [[ "$exit_code" -eq 0 ]]; then
+    status="THÀNH CÔNG"
+  else
+    status="THẤT BẠI (exit=${exit_code})"
+  fi
+
+  printf '\n'
+  printf '%s\n' '================ B3: KẾT QUẢ CÀI ĐẶT ================'
+  printf 'Trạng thái : %s\n' "$status"
+  printf 'Hệ điều hành: %s\n' "$(os_name)"
+  printf 'Node.js    : %s\n' "$node_result"
+  printf 'npm        : %s\n' "$npm_result"
+  printf 'OpenClaw   : %s\n' "$openclaw_result"
+  printf 'Thời gian  : %ss\n' "$elapsed"
+  printf 'Log        : %s\n' "$LOG_FILE"
+
+  if [[ "$exit_code" -ne 0 ]]; then
+    printf 'Bước lỗi   : %s\n' "$LAST_STEP"
+    [[ -n "$LAST_ERROR_LINE" ]] &&
+      printf 'Dòng lỗi   : %s\n' "$LAST_ERROR_LINE"
+    [[ -n "$LAST_ERROR_COMMAND" ]] &&
+      printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
+    printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
+  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 0 ]]; then
+    printf 'Tiếp theo  : openclaw onboard --install-daemon\n'
+  fi
+
+  printf '%s\n' '======================================================='
+}
+
+on_error() {
+  local exit_code="$1"
+  local line="$2"
+  local command="$3"
+
+  if [[ -z "$LAST_ERROR_COMMAND" ]]; then
+    LAST_ERROR_LINE="$line"
+    LAST_ERROR_COMMAND="$command"
+  fi
+
+  log "ERROR" "Lỗi tại dòng ${line}, exit=${exit_code}: ${command}"
+}
+
+on_exit() {
+  local exit_code="$?"
+
+  set +e
+  trap - ERR EXIT
+  refresh_path
+  print_summary "$exit_code"
+
+  if [[ -n "$WORK_DIR" && -d "$WORK_DIR" ]]; then
+    rm -rf -- "$WORK_DIR"
+  fi
+
+  exit "$exit_code"
+}
+
+main() {
+  parse_args "$@"
+  init_logging
+
+  trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
+  trap on_exit EXIT
+
+  log "INFO" "B1: Khởi tạo script, đo thời gian và ghi log."
+  log "INFO" "Hệ điều hành: $(os_name)"
+  log "INFO" "Kiến trúc: $(uname -m)"
+  log "INFO" "OpenClaw yêu cầu: ${OPENCLAW_VERSION}"
+  log "INFO" "File log: ${LOG_FILE}"
+
+  [[ "$(uname -s)" == "Linux" ]] ||
+    die "Script này chỉ hỗ trợ Linux."
+
+  if [[ "$EUID" -eq 0 ]]; then
+    log "WARN" "Script đang chạy bằng root; OpenClaw sẽ được cài cho tài khoản root."
+  fi
+
+  run_step "B2.1 - Chuẩn bị curl/HTTPS" install_curl
+  run_step "B2.2 - Tải installer OpenClaw chính thức" download_installer
+  run_step "B2.3 - Cài Node.js LTS và OpenClaw" install_openclaw
+
+  if [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
+    refresh_path
+    run_step "B3.1 - Kiểm tra Node.js" verify_node
+    run_step "B3.2 - Kiểm tra OpenClaw" verify_openclaw
+  fi
+}
+
+main "$@"

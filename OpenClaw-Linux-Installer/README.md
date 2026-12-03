@@ -1,0 +1,89 @@
+# OpenClaw + Node.js — Linux Quick Installer
+
+Script tự động hóa các bước:
+
+1. **B1:** Khởi tạo, đo thời gian và ghi toàn bộ output vào log.
+2. **B2:** Cài Node.js LTS được OpenClaw hỗ trợ và cài OpenClaw bằng installer chính thức.
+3. **B3:** Kiểm tra phiên bản, in kết quả; nếu lỗi sẽ hiện bước lỗi, mã thoát và đường dẫn log.
+
+Mặc định script cài `openclaw@latest` theo phương thức npm và **không chạy onboarding**, phù hợp cho Linux template, VPS hoặc quy trình provisioning.
+
+## Hệ điều hành
+
+Installer chính thức hỗ trợ Debian, Ubuntu, Fedora, Arch, Raspberry Pi OS và các bản Linux tương thích. Script cũng có thể bootstrap `curl` bằng:
+
+- `apt-get`
+- `dnf` / `yum`
+- `pacman`
+- `apk`
+- `zypper`
+
+OpenClaw hiện hỗ trợ Node.js 24.16.0+ hoặc 26.1.0+; nên dùng ít nhất 24.22.1 hoặc 26.12.1 để có các bản vá bảo mật.
+
+## Chạy
+
+Nên chạy bằng user sẽ sử dụng OpenClaw, **không chạy toàn bộ script bằng `sudo`**. Script sẽ tự gọi `sudo` nếu cần cài package hệ thống.
+
+```bash
+chmod +x install-openclaw.sh
+./install-openclaw.sh
+```
+
+Sau khi cài thành công:
+
+```bash
+openclaw onboard --install-daemon
+```
+
+## Tùy chọn
+
+```bash
+# Xem trước, không thay đổi hệ thống
+./install-openclaw.sh --dry-run
+
+# Cài một phiên bản cụ thể
+./install-openclaw.sh --version 2026.12.1
+
+# Cài và chạy onboarding tương tác
+./install-openclaw.sh --onboard
+
+# Chỉ định nơi lưu log
+./install-openclaw.sh --log-dir /path/to/logs
+
+# Log chi tiết
+./install-openclaw.sh --verbose
+```
+
+Có thể cấu hình bằng biến môi trường:
+
+```bash
+OPENCLAW_VERSION=latest \
+OPENCLAW_LOG_DIR="$HOME/logs/openclaw" \
+./install-openclaw.sh
+```
+
+## Log và mã thoát
+
+- User thường: `~/.local/state/openclaw-installer/`
+- Root: `/var/log/openclaw-installer/`
+- Thành công: exit code `0`
+- Lỗi tham số: exit code `2`
+- Lỗi tải/cài/xác minh: exit code khác `0`, giữ nguyên mã lỗi của lệnh gây lỗi
+
+Cuối mỗi lần chạy, script luôn in:
+
+- Trạng thái
+- Phiên bản Node.js, npm và OpenClaw
+- Tổng thời gian
+- Bước lỗi và lệnh lỗi (nếu có)
+- Đường dẫn file log
+
+## Nguồn cài đặt
+
+Script tải installer qua HTTPS từ:
+
+```text
+https://openclaw.ai/install.sh
+```
+
+Installer được lưu tạm, ghi SHA-256 vào log để truy vết, sau đó bị xóa khi kết thúc.
