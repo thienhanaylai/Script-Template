@@ -5,7 +5,7 @@ set -Eeuo pipefail
 SCRIPT_NAME="$(basename "$0")"
 SCRIPT_STARTED_AT="$(date +%s)"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
-OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-0}"
+OPENCLAW_RUN_ONBOARD="${OPENCLAW_RUN_ONBOARD:-1}"
 OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
 OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
 LOG_DIR="${OPENCLAW_LOG_DIR:-}"
@@ -23,7 +23,8 @@ Sử dụng:
 
 Tùy chọn:
   --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
-  --onboard              Chạy onboarding tương tác sau khi cài
+  --onboard              Chạy onboarding và cài daemon (mặc định)
+  --no-onboard           Bỏ qua onboarding (dành cho CI/headless)
   --log-dir <thư-mục>    Thư mục lưu log
   --verbose              Hiện log chi tiết của installer chính thức
   --dry-run              Chỉ kiểm tra và mô phỏng, không cài đặt
@@ -66,6 +67,10 @@ parse_args() {
         ;;
       --onboard)
         OPENCLAW_RUN_ONBOARD=1
+        shift
+        ;;
+      --no-onboard)
+        OPENCLAW_RUN_ONBOARD=0
         shift
         ;;
       --log-dir)
@@ -208,15 +213,9 @@ install_openclaw() {
     --install-method npm
     --version "$OPENCLAW_VERSION"
     --verify
+    --no-prompt
+    --no-onboard
   )
-
-  if [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
-    [[ -t 0 && -t 1 ]] ||
-      die "--onboard cần chạy trong terminal tương tác."
-    args+=(--onboard)
-  else
-    args+=(--no-prompt --no-onboard)
-  fi
 
   if [[ "$OPENCLAW_INSTALL_VERBOSE" -eq 1 ]]; then
     args+=(--verbose)
@@ -228,6 +227,29 @@ install_openclaw() {
   fi
 
   bash "$UPSTREAM_INSTALLER" "${args[@]}"
+}
+
+run_onboarding() {
+  local exit_code
+
+  command -v openclaw >/dev/null 2>&1 ||
+    die "Không tìm thấy lệnh openclaw để chạy onboarding."
+
+  if ! exec 3</dev/tty; then
+    die "Onboarding cần terminal tương tác. Dùng --no-onboard trong CI/headless."
+  fi
+
+  log "INFO" "Đang chạy: openclaw onboard --install-daemon"
+
+  if openclaw onboard --install-daemon <&3; then
+    exit_code=0
+  else
+    exit_code=$?
+    LAST_ERROR_COMMAND="openclaw onboard --install-daemon"
+  fi
+
+  exec 3<&-
+  return "$exit_code"
 }
 
 refresh_path() {
@@ -366,7 +388,9 @@ print_summary() {
     [[ -n "$LAST_ERROR_COMMAND" ]] &&
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
-  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 0 ]]; then
+  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 && "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
+    printf 'Onboarding  : Đã chạy openclaw onboard --install-daemon\n'
+  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
     printf 'Tiếp theo  : openclaw onboard --install-daemon\n'
   fi
 
@@ -429,6 +453,9 @@ main() {
     refresh_path
     run_step "B3.1 - Kiểm tra Node.js" verify_node
     run_step "B3.2 - Kiểm tra OpenClaw" verify_openclaw
+    if [[ "$OPENCLAW_RUN_ONBOARD" -eq 1 ]]; then
+      run_step "B3.3 - Onboarding và cài Gateway daemon" run_onboarding
+    fi
   fi
 }
 

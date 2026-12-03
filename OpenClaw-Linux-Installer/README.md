@@ -6,7 +6,13 @@ Script tự động hóa các bước:
 2. **B2:** Cài Node.js LTS được OpenClaw hỗ trợ và cài OpenClaw bằng installer chính thức.
 3. **B3:** Kiểm tra phiên bản, in kết quả; nếu lỗi sẽ hiện bước lỗi, mã thoát và đường dẫn log.
 
-Mặc định script cài `openclaw@latest` theo phương thức npm và **không chạy onboarding**, phù hợp cho Linux template, VPS hoặc quy trình provisioning.
+Mặc định script cài `openclaw@latest` theo phương thức npm. Sau khi xác minh cài đặt thành công, script tự chạy:
+
+```bash
+openclaw onboard --install-daemon
+```
+
+Onboarding cần terminal tương tác. Với CI hoặc môi trường headless, dùng tùy chọn `--no-onboard`.
 
 ## Hệ điều hành
 
@@ -29,10 +35,11 @@ chmod +x install-openclaw.sh
 ./install-openclaw.sh
 ```
 
-Sau khi cài thành công:
+Hoặc chạy trực tiếp phiên bản mới nhất từ GitHub:
 
 ```bash
-openclaw onboard --install-daemon
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
 ```
 
 ## Tùy chọn
@@ -44,8 +51,11 @@ openclaw onboard --install-daemon
 # Cài một phiên bản cụ thể
 ./install-openclaw.sh --version 2026.12.1
 
-# Cài và chạy onboarding tương tác
+# Chạy onboarding tương tác (đây là mặc định)
 ./install-openclaw.sh --onboard
+
+# Bỏ qua onboarding trong CI/headless
+./install-openclaw.sh --no-onboard
 
 # Chỉ định nơi lưu log
 ./install-openclaw.sh --log-dir /path/to/logs
