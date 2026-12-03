@@ -1,0 +1,447 @@
+#!/usr/bin/env bash
+#
+# Trình cài Nextcloud tối giản bằng Snap trên Ubuntu.
+# Mặc định: không hỏi, tạo admin ngẫu nhiên, chạy HTTP, cấu hình sau.
+#
+#   curl -fsSL --proto '=https' --tlsv1.2 \
+#     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
+#
+
+# Dừng khi lệnh lỗi, biến trống hoặc pipeline lỗi; ERR trap áp dụng cả trong hàm.
+set -Eeuo pipefail
+
+# ===== 1. Cấu hình mặc định =====
+STARTED_AT="$(date +%s)"
+ADMIN_USER="${NEXTCLOUD_ADMIN_USER:-admin}" # tài khoản quản trị
+ADMIN_PASS="${NEXTCLOUD_ADMIN_PASS:-}"      # để trống = tự sinh mật khẩu
+MIN_FREE_MB=2048                            # dung lượng /var tối thiểu
+WARN_MEMORY_MB=1024                         # cảnh báo RAM + swap thấp
+
+# Trạng thái dùng chung cho log, báo cáo và chẩn đoán lỗi.
+LOG_FILE=""
+LAST_STEP="Khởi tạo"
+LAST_ERROR=""
+SERVER_IP=""
+NC_VERSION=""
+NEW_INSTALL=0
+CRED_FILE=""
+
+# ===== 2. Ghi log và báo lỗi =====
+# In một dòng log có thời gian, cấp độ và nội dung.
+log() {
+  local level="$1"
+  shift
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
+}
+
+# Ghi lý do lỗi rồi dừng script; trap EXIT sẽ in báo cáo và gợi ý khắc phục.
+die() {
+  [[ -n "$LAST_ERROR" ]] || LAST_ERROR="$*"
+  log "ERROR" "$*"
+  exit 1
+}
+
+# Tạo file log riêng và nhân đôi output ra màn hình lẫn file.
+init_logging() {
+  local dir
+  if [[ "$EUID" -eq 0 ]]; then
+    dir="/var/log/nextcloud-installer"
+  else
+    dir="${XDG_STATE_HOME:-$HOME/.local/state}/nextcloud-installer"
+  fi
+
+  umask 077
+  mkdir -p "$dir" || {
+    printf 'Không tạo được thư mục log: %s\n' "$dir" >&2
+    exit 1
+  }
+  LOG_FILE="$dir/install-$(date '+%Y%m%d-%H%M%S')-$$.log"
+  touch "$LOG_FILE" || {
+    printf 'Không tạo được file log: %s\n' "$LOG_FILE" >&2
+    exit 1
+  }
+  exec > >(tee -a "$LOG_FILE") 2>&1
+}
+
+# ===== 3. Kiểm tra môi trường =====
+# Đọc ID bản phân phối từ /etc/os-release (ubuntu, debian, ...).
+os_id() {
+  if [[ -r /etc/os-release ]]; then
+    (
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      printf '%s' "${ID:-unknown}"
+    )
+  else
+    printf 'unknown'
+  fi
+}
+
+# Lấy tên bản phân phối để hiển thị trong báo cáo.
+os_name() {
+  if [[ -r /etc/os-release ]]; then
+    (
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}"
+    )
+  else
+    uname -s
+  fi
+}
+
+# Đã cài Nextcloud Snap hay chưa.
+snap_installed() {
+  command -v snap >/dev/null 2>&1 && snap list nextcloud >/dev/null 2>&1
+}
+
+# Kiểm tra cổng TCP đã có tiến trình lắng nghe hay chưa.
+port_in_use() {
+  command -v ss >/dev/null 2>&1 || return 1
+  [[ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]]
+}
+
+# Dừng nếu filesystem chứa đường dẫn không đủ MIN_FREE_MB.
+check_space() {
+  local label="$1" mb
+  mb="$(df -Pk "$2" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"
+  [[ "$mb" =~ ^[0-9]+$ ]] || {
+    log "WARN" "Không đọc được dung lượng trống của ${label}."
+    return 0
+  }
+  ((mb >= MIN_FREE_MB)) || die "${label} chỉ còn ${mb} MB; cần tối thiểu ${MIN_FREE_MB} MB."
+  log "INFO" "Dung lượng trống ${label}: ${mb} MB"
+}
+
+# Kiểm tra sớm các điều kiện có thể làm hỏng quá trình cài.
+preflight_environment() {
+  local arch mem swap total
+
+  # Nextcloud Snap chính thức hỗ trợ Ubuntu.
+  [[ "$(os_id)" == ubuntu ]] ||
+    die "Script này dành cho Ubuntu (Nextcloud Snap chính thức hỗ trợ Ubuntu)."
+
+  # HOME và thư mục log phải dùng được.
+  [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] ||
+    die "HOME không hợp lệ hoặc không ghi được: ${HOME:-<trống>}."
+
+  # Các lệnh snap cần quyền root.
+  if [[ "$EUID" -ne 0 ]] && ! command -v sudo >/dev/null 2>&1; then
+    die "Cần chạy bằng root hoặc có sudo."
+  fi
+
+  # Chỉ hỗ trợ x64/ARM64.
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64 | amd64 | aarch64 | arm64) log "INFO" "Kiến trúc: $arch" ;;
+    *) die "Kiến trúc $arch chưa được Nextcloud Snap hỗ trợ." ;;
+  esac
+
+  # Snap và dữ liệu nằm trên /var.
+  check_space "hệ thống (/var)" /var
+
+  # RAM thấp dễ khiến Apache/PHP/DB bị dừng giữa chừng.
+  if [[ -r /proc/meminfo ]]; then
+    mem="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
+    swap="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo)"
+    total=$(( ${mem:-0} + ${swap:-0} ))
+    if ((total >= WARN_MEMORY_MB)); then
+      log "INFO" "RAM khả dụng + swap: khoảng ${total} MB."
+    else
+      log "WARN" "RAM + swap chỉ khoảng ${total} MB; nên thêm swap trước khi dùng thật."
+    fi
+  fi
+
+  # Snap dùng Apache trên cổng 80; cổng bận sẽ làm cài đặt thất bại.
+  if ! snap_installed && port_in_use 80; then
+    die "Cổng 80 đang được dùng bởi dịch vụ khác. Dừng Apache/Nginx cũ rồi chạy lại."
+  fi
+
+  # Kiểm tra tài khoản/mật khẩu tùy chỉnh nếu có.
+  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._@-]+$ ]] ||
+    die "NEXTCLOUD_ADMIN_USER không hợp lệ: $ADMIN_USER."
+  if [[ -n "$ADMIN_PASS" && ${#ADMIN_PASS} -lt 8 ]]; then
+    die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
+  fi
+}
+
+# ===== 4. Chuẩn bị snapd =====
+# Chạy lệnh với quyền root: trực tiếp nếu là root, ngược lại dùng sudo.
+as_root() {
+  if [[ "$EUID" -eq 0 ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+# Cài snapd nếu thiếu và chờ snapd seed xong trước khi cài snap.
+snapd_ready() {
+  if ! command -v snap >/dev/null 2>&1; then
+    log "WARN" "Chưa có snapd; đang cài snapd."
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
+      die "Không cập nhật được danh sách gói apt."
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y snapd ||
+      die "Không cài được snapd."
+  fi
+
+  as_root systemctl enable --now snapd.socket >/dev/null 2>&1 || true
+
+  for _ in {1..60}; do
+    if snap version >/dev/null 2>&1; then
+      as_root timeout 300 snap wait system seed.loaded >/dev/null 2>&1 || true
+      log "INFO" "snapd đã sẵn sàng."
+      return 0
+    fi
+    sleep 2
+  done
+
+  die "snapd chưa sẵn sàng sau 120 giây (kiểm tra: systemctl status snapd)."
+}
+
+# ===== 5. Cài Nextcloud Snap =====
+# Cài snap nextcloud; nếu đã có thì giữ nguyên để tránh ghi đè dữ liệu.
+install_nextcloud() {
+  if snap_installed; then
+    log "INFO" "Nextcloud Snap đã được cài; bỏ qua bước cài."
+    return 0
+  fi
+  log "INFO" "Đang cài Nextcloud Snap (có thể mất vài phút)."
+  as_root snap install nextcloud
+}
+
+# ===== 6. Cấu hình tối thiểu =====
+# Sinh mật khẩu ngẫu nhiên chỉ gồm chữ và số.
+random_pass() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 12
+  else
+    od -An -N12 -tx1 /dev/urandom | tr -d ' \n'
+  fi
+}
+
+# Xác định IP đầu tiên của máy chủ để đặt trusted domain.
+# Trả 1 nếu không tìm thấy để caller quyết định dừng (tránh exit trong subshell).
+detect_ip() {
+  local ip=""
+  ip="$(hostname -I 2>/dev/null |
+    awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }}')"
+  if [[ -z "$ip" ]]; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null |
+      awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+  fi
+  [[ -n "$ip" ]] || return 1
+  printf '%s' "$ip"
+}
+
+# Thêm domain vào trusted_domains nếu chưa có (không ghi đè cấu hình cũ).
+add_trusted_domain() {
+  local value="$1" list count
+  list="$(as_root nextcloud.occ config:system:get trusted_domains 2>/dev/null || true)"
+  if grep -qxF -- "$value" <<<"$list"; then
+    return 0
+  fi
+  count="$(grep -c . <<<"$list" || true)"
+  as_root nextcloud.occ config:system:set trusted_domains "$count" --value="$value" ||
+    die "Không thêm được trusted domain: $value."
+}
+
+# Ghi thông tin đăng nhập vào file riêng của user (quyền 600).
+write_credentials() {
+  local file="$HOME/nextcloud-credentials.txt"
+  (
+    umask 077
+    {
+      printf 'Nextcloud  : http://%s\n' "$SERVER_IP"
+      printf 'Admin user : %s\n' "$ADMIN_USER"
+      printf 'Admin pass : %s\n' "$ADMIN_PASS"
+      printf 'Data dir   : /var/snap/nextcloud/common/nextcloud/data\n'
+      printf 'Created    : %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    } >"$file"
+  ) || die "Không ghi được file thông tin đăng nhập: $file."
+  CRED_FILE="$file"
+}
+
+# Tạo admin và đặt các giá trị mặc định tối thiểu; phần còn lại để sau.
+configure_nextcloud() {
+  local attempts=0 status_out=""
+
+  # Chờ occ sẵn sàng sau khi snap khởi động dịch vụ.
+  until as_root nextcloud.occ status >/dev/null 2>&1; do
+    attempts=$((attempts + 1))
+    ((attempts < 30)) || die "nextcloud.occ chưa sẵn sàng sau 60 giây."
+    sleep 2
+  done
+
+  status_out="$(as_root nextcloud.occ status 2>/dev/null || true)"
+  if grep -q 'installed: true' <<<"$status_out"; then
+    log "INFO" "Nextcloud đã được cấu hình trước đó; giữ nguyên tài khoản."
+  else
+    [[ -n "$ADMIN_PASS" ]] || ADMIN_PASS="$(random_pass)"
+    log "INFO" "Tạo tài khoản quản trị '$ADMIN_USER'."
+    as_root nextcloud.manual-install "$ADMIN_USER" "$ADMIN_PASS" ||
+      die "Không tạo được tài khoản quản trị."
+    NEW_INSTALL=1
+  fi
+
+  SERVER_IP="$(detect_ip)" || die "Không xác định được IP của máy chủ."
+  add_trusted_domain "localhost"
+  add_trusted_domain "$SERVER_IP"
+
+  # Chỉ đặt overwrite.cli.url khi chưa có để không ghi đè domain đã cấu hình.
+  if [[ -z "$(as_root nextcloud.occ config:system:get overwrite.cli.url 2>/dev/null || true)" ]]; then
+    as_root nextcloud.occ config:system:set overwrite.cli.url --value="http://$SERVER_IP" ||
+      die "Không đặt được overwrite.cli.url."
+  fi
+
+  if ((NEW_INSTALL)); then
+    write_credentials
+  fi
+}
+
+# ===== 7. Xác minh và đo thời gian =====
+# Xác minh Nextcloud đã cài xong và HTTP nội bộ phản hồi.
+verify_nextcloud() {
+  local status_out
+  status_out="$(as_root nextcloud.occ status 2>/dev/null || true)"
+  grep -q 'installed: true' <<<"$status_out" ||
+    die "Nextcloud chưa được cài đặt xong."
+
+  NC_VERSION="$(awk -F': ' '/versionstring:/ { print $2; exit }' <<<"$status_out")"
+  [[ -n "$NC_VERSION" ]] || NC_VERSION="không rõ"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 10 "http://127.0.0.1/status.php" >/dev/null ||
+      log "WARN" "Chưa gọi được status.php; kiểm tra: snap services nextcloud."
+  fi
+
+  log "INFO" "Nextcloud $NC_VERSION sẵn sàng tại http://$SERVER_IP"
+}
+
+# Chạy một bước, đo thời gian và ghi nhận bước lỗi nếu thất bại.
+run_step() {
+  local name="$1" start code
+  shift
+  LAST_STEP="$name"
+  start="$(date +%s)"
+  log "INFO" "Bắt đầu: $name"
+
+  if "$@"; then
+    log "INFO" "Hoàn tất: $name ($(( $(date +%s) - start ))s)"
+  else
+    code=$?
+    log "ERROR" "Thất bại: $name ($(( $(date +%s) - start ))s, exit=$code)"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
+    return "$code"
+  fi
+}
+
+# ===== 8. Chẩn đoán lỗi và báo cáo =====
+# Kiểm tra file log có chứa một mẫu lỗi hay không.
+log_contains() {
+  [[ -r "$LOG_FILE" ]] && LC_ALL=C grep -Eiq -- "$1" "$LOG_FILE"
+}
+
+# In gợi ý khắc phục dựa trên các mẫu lỗi phổ biến của snapd/Nextcloud.
+print_failure_diagnosis() {
+  local found=0 line pattern hint
+  while IFS= read -r line; do
+    pattern="${line%%=>*}"
+    hint="${line#*=>}"
+    if log_contains "$pattern"; then
+      printf 'Gợi ý      : %s\n' "$hint"
+      found=1
+    fi
+  done <<'HINTS'
+too early for operation|not yet seeded=>snapd chưa seed xong; chờ 1-2 phút rồi chạy lại script.
+address already in use|Could not bind|bind.*:80=>Cổng 80 đang bị chiếm; dừng Apache/Nginx khác (sudo systemctl stop apache2 nginx) rồi chạy lại.
+No space left on device|ENOSPC=>Giải phóng dung lượng trên /var và /var/snap rồi chạy lại.
+Temporary failure resolving|Could not resolve|Network is unreachable=>Kiểm tra DNS và kết nối tới snapcraft.io, api.snapcraft.io.
+snapd.*(not running|inactive)|Failed to connect to bus=>Khởi động lại snapd: sudo systemctl enable --now snapd.socket.
+manual-install.*already|already installed=>Nextcloud đã cài; dùng nextcloud.occ để cấu hình thêm.
+Killed|out of memory|exit code 137=>Thiếu RAM; thêm swap hoặc nâng RAM rồi chạy lại.
+HINTS
+  ((found)) || printf 'Gợi ý      : Xem 100 dòng log cuối để xác định nguyên nhân.\n'
+}
+
+# In báo cáo cuối: trạng thái, phiên bản, địa chỉ, tài khoản và bước tiếp theo.
+print_summary() {
+  local code="$1" status
+  if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
+
+  printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
+  printf 'Trạng thái : %s\n' "$status"
+  printf 'Hệ điều hành: %s\n' "$(os_name)"
+  printf 'Nextcloud  : %s (snap)\n' "${NC_VERSION:-chưa xác định}"
+  if [[ -n "$SERVER_IP" ]]; then
+    printf 'Địa chỉ    : http://%s\n' "$SERVER_IP"
+  else
+    printf 'Địa chỉ    : chưa xác định\n'
+  fi
+  printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
+  printf 'Log        : %s\n' "$LOG_FILE"
+
+  if ((code == 0)); then
+    printf 'Admin      : %s\n' "$ADMIN_USER"
+    if ((NEW_INSTALL)); then
+      printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
+      printf 'Lưu tại    : %s\n' "$CRED_FILE"
+    else
+      printf 'Mật khẩu   : giữ nguyên (đã cấu hình trước đó)\n'
+    fi
+    printf 'Dữ liệu    : /var/snap/nextcloud/common/nextcloud/data\n'
+    printf '%s\n' '-------------------------------------------------------'
+    printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'
+    printf 'Domain     : sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com\n'
+    printf 'Cập nhật   : sudo snap refresh nextcloud\n'
+    printf 'Gỡ cài đặt : sudo snap remove nextcloud --purge\n'
+  else
+    printf 'Bước lỗi   : %s\n' "$LAST_STEP"
+    [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
+    printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
+    print_failure_diagnosis
+  fi
+  printf '%s\n' '======================================================='
+}
+
+# ===== 9. Trap và luồng chính =====
+# Trap ERR: chỉ lưu/log lỗi đầu tiên; bỏ qua nếu die() đã ghi nguyên nhân.
+on_error() {
+  [[ -z "$LAST_ERROR" ]] || return 0
+  LAST_ERROR="exit=$1 tại dòng $2: $3"
+  log "ERROR" "Lỗi tại dòng $2, exit=$1: $3"
+}
+
+# Trap EXIT: in báo cáo và giữ nguyên mã thoát.
+on_exit() {
+  local code=$?
+  set +e
+  trap - ERR EXIT
+  print_summary "$code"
+  exit "$code"
+}
+
+# Luồng chính: kiểm tra → snapd → cài snap → cấu hình → xác minh.
+main() {
+  [[ -n "${HOME:-}" ]] || {
+    printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
+    exit 1
+  }
+
+  init_logging
+  trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
+  trap on_exit EXIT
+
+  log "INFO" "Nextcloud Snap trên $(os_name) ($(uname -m))"
+  log "INFO" "Log: $LOG_FILE"
+  [[ "$(uname -s)" == Linux ]] || die "Script chỉ hỗ trợ Linux."
+  [[ "$EUID" -ne 0 ]] || log "WARN" "Đang chạy bằng root; cấu hình sẽ thuộc tài khoản root."
+
+  run_step "Kiểm tra môi trường" preflight_environment
+  run_step "Chuẩn bị snapd" snapd_ready
+  run_step "Cài Nextcloud Snap" install_nextcloud
+  run_step "Cấu hình mặc định" configure_nextcloud
+  run_step "Xác minh Nextcloud" verify_nextcloud
+}
+
+main
