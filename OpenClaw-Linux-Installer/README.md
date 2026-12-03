@@ -97,3 +97,48 @@ https://openclaw.ai/install.sh
 ```
 
 Installer được lưu tạm, ghi SHA-256 vào log để truy vết, sau đó bị xóa khi kết thúc.
+
+## Gỡ cài đặt
+
+Script `uninstall-openclaw.sh` mặc định:
+
+1. Chạy `openclaw doctor --fix`.
+2. Gỡ Gateway service.
+3. Xóa state, cấu hình và workspace.
+4. Gỡ OpenClaw CLI bằng npm.
+5. Giữ lại Node.js để tránh ảnh hưởng ứng dụng khác.
+
+Chạy từ thư mục repository:
+
+```bash
+chmod +x uninstall-openclaw.sh
+./uninstall-openclaw.sh
+```
+
+Hoặc chạy trực tiếp từ GitHub:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/uninstall-openclaw.sh | bash
+```
+
+Script yêu cầu nhập chính xác `UNINSTALL` trước khi xóa. Các chế độ khác:
+
+```bash
+# Chỉ xem kế hoạch, không xóa
+./uninstall-openclaw.sh --dry-run
+
+# Gỡ service và CLI nhưng giữ state/workspace
+./uninstall-openclaw.sh --keep-data
+
+# Không hỏi xác nhận
+./uninstall-openclaw.sh --yes
+
+# Gỡ cả Node.js (có thể ảnh hưởng ứng dụng khác)
+./uninstall-openclaw.sh --remove-node
+```
+
+Log gỡ cài đặt:
+
+- User thường: `~/.local/state/openclaw-uninstaller/`
+- Root: `/var/log/openclaw-uninstaller/`
