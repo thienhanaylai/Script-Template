@@ -23,53 +23,23 @@ Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`. Nếu phiên bản h
 hơn, script sẽ nâng cùng dòng LTS bằng NVM hoặc package manager hệ thống trước
 khi cài OpenClaw.
 
-## Chạy
+## Chạy một lệnh
 
-Nên chạy bằng user sẽ sử dụng OpenClaw, **không chạy toàn bộ script bằng `sudo`**. Script sẽ tự gọi `sudo` nếu cần cài package hệ thống.
-
-```bash
-chmod +x install-openclaw.sh
-./install-openclaw.sh
-```
-
-Hoặc chạy trực tiếp phiên bản mới nhất từ GitHub:
+Chạy bằng user sẽ sử dụng OpenClaw, **không thêm `sudo`**. Script sẽ tự gọi
+`sudo` nếu cần cài package hệ thống.
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
 ```
 
-## Tùy chọn
+Script không nhận tùy chọn cài đặt và luôn dùng cấu hình cố định:
 
-```bash
-# Xem trước, không thay đổi hệ thống
-./install-openclaw.sh --dry-run
-
-# Cài một phiên bản cụ thể
-./install-openclaw.sh --version 2026.12.1
-
-# Chỉ định nơi lưu log
-./install-openclaw.sh --log-dir /path/to/logs
-
-# Log chi tiết
-./install-openclaw.sh --verbose
-```
-
-Có thể cấu hình bằng biến môi trường:
-
-```bash
-OPENCLAW_VERSION=latest \
-OPENCLAW_LOG_DIR="$HOME/logs/openclaw" \
-./install-openclaw.sh
-```
-
-Ngưỡng kiểm tra tài nguyên có thể thay đổi khi cần:
-
-```bash
-OPENCLAW_MIN_FREE_MB=1024 \
-OPENCLAW_WARN_MEMORY_MB=1024 \
-./install-openclaw.sh
-```
+- OpenClaw `latest`.
+- Cài bằng npm.
+- Không hiện câu hỏi lựa chọn.
+- Không chạy onboarding.
+- Không cài Gateway daemon.
+- Tự lưu log vào thư mục mặc định.
 
 ## Kiểm tra lỗi cài đặt
 
@@ -93,15 +63,13 @@ Khi cài thất bại, script đọc log và in cách xử lý phù hợp cho c�
 - `openclaw` chưa có trong `PATH`.
 - Node.js liên kết phiên bản SQLite không tương thích.
 
-Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem log và chạy lại với
-`--verbose`.
+Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem 100 dòng cuối của log.
 
 ## Log và mã thoát
 
 - User thường: `~/.local/state/openclaw-installer/`
 - Root: `/var/log/openclaw-installer/`
 - Thành công: exit code `0`
-- Lỗi tham số: exit code `2`
 - Lỗi tải/cài/xác minh: exit code khác `0`, giữ nguyên mã lỗi của lệnh gây lỗi
 
 Cuối mỗi lần chạy, script luôn in:

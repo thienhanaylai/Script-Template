@@ -2,42 +2,16 @@
 
 set -Eeuo pipefail
 
-SCRIPT_NAME="$(basename "$0")"
 SCRIPT_STARTED_AT="$(date +%s)"
-OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
-OPENCLAW_INSTALL_VERBOSE="${OPENCLAW_INSTALL_VERBOSE:-0}"
-OPENCLAW_DRY_RUN="${OPENCLAW_DRY_RUN:-0}"
-OPENCLAW_MIN_FREE_MB="${OPENCLAW_MIN_FREE_MB:-768}"
-OPENCLAW_WARN_MEMORY_MB="${OPENCLAW_WARN_MEMORY_MB:-768}"
-LOG_DIR="${OPENCLAW_LOG_DIR:-}"
+TARGET_VERSION="latest"
+MIN_FREE_MB=768
+WARN_MEMORY_MB=768
 LOG_FILE=""
 WORK_DIR=""
 UPSTREAM_INSTALLER=""
 LAST_STEP="Khởi tạo"
 LAST_ERROR_COMMAND=""
 LAST_ERROR_LINE=""
-
-usage() {
-  cat <<EOF
-Sử dụng:
-  ./${SCRIPT_NAME} [tùy chọn]
-
-Tùy chọn:
-  --version <phiên-bản>  Phiên bản OpenClaw, mặc định: latest
-  --log-dir <thư-mục>    Thư mục lưu log
-  --verbose              Hiện log chi tiết của installer chính thức
-  --dry-run              Chỉ kiểm tra và mô phỏng, không cài đặt
-  -h, --help             Hiện trợ giúp
-
-Biến môi trường tương đương:
-  OPENCLAW_VERSION
-  OPENCLAW_LOG_DIR
-  OPENCLAW_INSTALL_VERBOSE=0|1
-  OPENCLAW_DRY_RUN=0|1
-  OPENCLAW_MIN_FREE_MB=768
-  OPENCLAW_WARN_MEMORY_MB=768
-EOF
-}
 
 log() {
   local level="$1"
@@ -54,74 +28,23 @@ die() {
   return 1
 }
 
-parse_args() {
-  while (($# > 0)); do
-    case "$1" in
-      --version)
-        [[ $# -ge 2 ]] || {
-          printf 'Lỗi: --version cần một giá trị.\n' >&2
-          exit 2
-        }
-        OPENCLAW_VERSION="$2"
-        shift 2
-        ;;
-      --log-dir)
-        [[ $# -ge 2 ]] || {
-          printf 'Lỗi: --log-dir cần một giá trị.\n' >&2
-          exit 2
-        }
-        LOG_DIR="$2"
-        shift 2
-        ;;
-      --verbose)
-        OPENCLAW_INSTALL_VERBOSE=1
-        shift
-        ;;
-      --dry-run)
-        OPENCLAW_DRY_RUN=1
-        shift
-        ;;
-      -h|--help)
-        usage
-        exit 0
-        ;;
-      *)
-        printf 'Lỗi: tùy chọn không hợp lệ: %s\n\n' "$1" >&2
-        usage >&2
-        exit 2
-        ;;
-    esac
-  done
-
-  [[ "$OPENCLAW_INSTALL_VERBOSE" =~ ^[01]$ ]] ||
-    die "OPENCLAW_INSTALL_VERBOSE chỉ nhận 0 hoặc 1."
-  [[ "$OPENCLAW_DRY_RUN" =~ ^[01]$ ]] ||
-    die "OPENCLAW_DRY_RUN chỉ nhận 0 hoặc 1."
-  [[ "$OPENCLAW_MIN_FREE_MB" =~ ^[0-9]+$ ]] ||
-    die "OPENCLAW_MIN_FREE_MB phải là số nguyên không âm."
-  [[ "$OPENCLAW_WARN_MEMORY_MB" =~ ^[0-9]+$ ]] ||
-    die "OPENCLAW_WARN_MEMORY_MB phải là số nguyên không âm."
-}
-
 init_logging() {
-  local timestamp
+  local timestamp log_dir
   timestamp="$(date '+%Y%m%d-%H%M%S')"
 
-  if [[ -z "$LOG_DIR" ]]; then
-    if [[ "${EUID}" -eq 0 ]]; then
-      LOG_DIR="/var/log/openclaw-installer"
-    else
-      LOG_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/openclaw-installer"
-    fi
+  if [[ "${EUID}" -eq 0 ]]; then
+    log_dir="/var/log/openclaw-installer"
+  else
+    log_dir="${XDG_STATE_HOME:-${HOME}/.local/state}/openclaw-installer"
   fi
 
   umask 077
-  mkdir -p "$LOG_DIR" || {
-    printf 'Không thể tạo thư mục log: %s\n' "$LOG_DIR" >&2
+  mkdir -p "$log_dir" || {
+    printf 'Không thể tạo thư mục log: %s\n' "$log_dir" >&2
     exit 1
   }
 
-  LOG_FILE="${LOG_DIR}/install-${timestamp}-$$.log"
+  LOG_FILE="${log_dir}/install-${timestamp}-$$.log"
   touch "$LOG_FILE" || {
     printf 'Không thể tạo file log: %s\n' "$LOG_FILE" >&2
     exit 1
@@ -158,8 +81,8 @@ check_free_space() {
     return 0
   }
 
-  if ((free_mb < OPENCLAW_MIN_FREE_MB)); then
-    die "${label} chỉ còn ${free_mb} MB; cần ít nhất ${OPENCLAW_MIN_FREE_MB} MB để cài đặt an toàn."
+  if ((free_mb < MIN_FREE_MB)); then
+    die "${label} chỉ còn ${free_mb} MB; cần ít nhất ${MIN_FREE_MB} MB để cài đặt an toàn."
   fi
 
   log "INFO" "Dung lượng trống ${label}: ${free_mb} MB (${path})"
@@ -211,7 +134,7 @@ preflight_environment() {
     memory_mb="${memory_mb:-0}"
     swap_mb="${swap_mb:-0}"
     usable_memory_mb=$((memory_mb + swap_mb))
-    if ((usable_memory_mb < OPENCLAW_WARN_MEMORY_MB)); then
+    if ((usable_memory_mb < WARN_MEMORY_MB)); then
       log "WARN" "RAM khả dụng + swap chỉ khoảng ${usable_memory_mb} MB; npm có thể bị hệ thống dừng do thiếu bộ nhớ."
     else
       log "INFO" "RAM khả dụng + swap: khoảng ${usable_memory_mb} MB."
@@ -394,11 +317,6 @@ ensure_secure_node() {
 
   log "WARN" "Node.js ${raw_version} thấp hơn mức vá bảo mật yêu cầu."
 
-  if [[ "$OPENCLAW_DRY_RUN" -eq 1 ]]; then
-    log "INFO" "[dry-run] Sẽ nâng Node.js ${major}.x trước khi cài OpenClaw."
-    return 0
-  fi
-
   if [[ "$node_path" == "${HOME}/.nvm/"* || -s "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" ]]; then
     upgrade_node_with_nvm "$major"
   else
@@ -415,20 +333,11 @@ ensure_secure_node() {
 install_openclaw() {
   local args=(
     --install-method npm
-    --version "$OPENCLAW_VERSION"
+    --version "$TARGET_VERSION"
     --verify
     --no-prompt
     --no-onboard
   )
-
-  if [[ "$OPENCLAW_INSTALL_VERBOSE" -eq 1 ]]; then
-    args+=(--verbose)
-    export OPENCLAW_NPM_LOGLEVEL=notice
-  fi
-
-  if [[ "$OPENCLAW_DRY_RUN" -eq 1 ]]; then
-    args+=(--dry-run)
-  fi
 
   log "INFO" "Chế độ cài đặt: không hỏi lựa chọn, không chạy onboarding."
   OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 \
@@ -578,7 +487,7 @@ print_failure_diagnosis() {
   fi
 
   if log_contains 'ETARGET|E404|No matching version|notarget'; then
-    print_failure_hint "Phiên bản/tag hoặc npm registry không hợp lệ. Kiểm tra: npm view openclaw@\"${OPENCLAW_VERSION}\" version."
+    print_failure_hint "Phiên bản/tag hoặc npm registry không hợp lệ. Kiểm tra: npm view openclaw@latest version."
     found=1
   fi
 
@@ -608,7 +517,7 @@ print_failure_diagnosis() {
   fi
 
   if ((found == 0)); then
-    print_failure_hint "Xem 100 dòng log cuối ở lệnh bên trên; chạy lại với --verbose nếu chưa thấy nguyên nhân."
+    print_failure_hint "Xem 100 dòng log cuối bằng lệnh được in ở trên để xác định nguyên nhân."
   fi
 }
 
@@ -621,9 +530,7 @@ print_summary() {
   npm_result="$(value_or_na npm npm --version)"
   openclaw_result="$(value_or_na openclaw openclaw --version)"
 
-  if [[ "$OPENCLAW_DRY_RUN" -eq 1 && "$exit_code" -eq 0 ]]; then
-    status="MÔ PHỎNG THÀNH CÔNG (chưa thay đổi hệ thống)"
-  elif [[ "$exit_code" -eq 0 ]]; then
+  if [[ "$exit_code" -eq 0 ]]; then
     status="THÀNH CÔNG"
   else
     status="THẤT BẠI (exit=${exit_code})"
@@ -647,7 +554,7 @@ print_summary() {
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
-  elif [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
+  else
     printf 'Onboarding : Không chạy\n'
   fi
 
@@ -683,8 +590,6 @@ on_exit() {
 }
 
 main() {
-  parse_args "$@"
-
   if [[ -z "${HOME:-}" ]]; then
     printf 'Lỗi: biến HOME chưa được thiết lập.\n' >&2
     exit 1
@@ -698,7 +603,7 @@ main() {
   log "INFO" "Khởi tạo trình cài đặt và ghi log."
   log "INFO" "Hệ điều hành: $(os_name)"
   log "INFO" "Kiến trúc: $(uname -m)"
-  log "INFO" "OpenClaw yêu cầu: ${OPENCLAW_VERSION}"
+  log "INFO" "OpenClaw yêu cầu: ${TARGET_VERSION}"
   log "INFO" "File log: ${LOG_FILE}"
 
   [[ "$(uname -s)" == "Linux" ]] ||
@@ -714,11 +619,9 @@ main() {
   run_step "Tải installer OpenClaw chính thức" download_installer
   run_step "Cài Node.js LTS và OpenClaw" install_openclaw
 
-  if [[ "$OPENCLAW_DRY_RUN" -eq 0 ]]; then
-    refresh_path
-    run_step "Kiểm tra Node.js" verify_node
-    run_step "Kiểm tra OpenClaw" verify_openclaw
-  fi
+  refresh_path
+  run_step "Kiểm tra Node.js" verify_node
+  run_step "Kiểm tra OpenClaw" verify_openclaw
 }
 
-main "$@"
+main
