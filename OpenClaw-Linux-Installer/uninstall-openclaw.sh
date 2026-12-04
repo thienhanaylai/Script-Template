@@ -53,7 +53,7 @@ die() {
     LAST_ERROR_COMMAND="$*"
   fi
   log "ERROR" "$*"
-  return 1
+  exit 1
 }
 
 parse_args() {
