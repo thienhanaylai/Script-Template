@@ -39,6 +39,8 @@ Sau khi chạy xong, script in:
 - Tài khoản admin và mật khẩu (chỉ hiện một lần)
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
+- Tổng thời gian và thời gian của từng bước
+- Bước lỗi, mã thoát và gợi ý khắc phục nếu cài thất bại
 
 ## Cấu hình sau
 

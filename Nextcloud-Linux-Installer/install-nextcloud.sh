@@ -25,6 +25,8 @@ SERVER_IP=""
 NC_VERSION=""
 NEW_INSTALL=0
 CRED_FILE=""
+STEP_START=0
+STEP_TIMES=()
 
 # ===== 2. Ghi log và báo lỗi =====
 # In một dòng log có thời gian, cấp độ và nội dung.
@@ -318,19 +320,24 @@ verify_nextcloud() {
   log "INFO" "Nextcloud $NC_VERSION sẵn sàng tại http://$SERVER_IP"
 }
 
-# Chạy một bước, đo thời gian và ghi nhận bước lỗi nếu thất bại.
+# Chạy một bước, đo thời gian và lưu vào báo cáo cuối.
 run_step() {
-  local name="$1" start code
+  local name="$1" start code elapsed
   shift
   LAST_STEP="$name"
   start="$(date +%s)"
+  STEP_START="$start"
   log "INFO" "Bắt đầu: $name"
 
   if "$@"; then
-    log "INFO" "Hoàn tất: $name ($(( $(date +%s) - start ))s)"
+    elapsed=$(( $(date +%s) - start ))
+    STEP_TIMES+=("$name|$elapsed")
+    log "INFO" "Hoàn tất: $name (${elapsed}s)"
   else
     code=$?
-    log "ERROR" "Thất bại: $name ($(( $(date +%s) - start ))s, exit=$code)"
+    elapsed=$(( $(date +%s) - start ))
+    STEP_TIMES+=("$name|$elapsed")
+    log "ERROR" "Thất bại: $name (${elapsed}s, exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
     return "$code"
   fi
@@ -366,7 +373,7 @@ HINTS
 
 # In báo cáo cuối: trạng thái, phiên bản, địa chỉ, tài khoản và bước tiếp theo.
 print_summary() {
-  local code="$1" status
+  local code="$1" status item last_entry
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
   printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
@@ -380,6 +387,13 @@ print_summary() {
   fi
   printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
+
+  if ((${#STEP_TIMES[@]} > 0)); then
+    printf 'Chi tiết   :\n'
+    for item in "${STEP_TIMES[@]}"; do
+      printf '  - %s: %ss\n' "${item%|*}" "${item##*|}"
+    done
+  fi
 
   if ((code == 0)); then
     printf 'Admin      : %s\n' "$ADMIN_USER"
@@ -397,6 +411,11 @@ print_summary() {
     printf 'Gỡ cài đặt : sudo snap remove nextcloud --purge\n'
   else
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
+    last_entry=""
+    ((${#STEP_TIMES[@]} > 0)) && last_entry="${STEP_TIMES[${#STEP_TIMES[@]} - 1]}"
+    if ((STEP_START > 0)) && [[ "${last_entry%%|*}" != "$LAST_STEP" ]]; then
+      printf 'Thời gian bước lỗi: %ss\n' "$(( $(date +%s) - STEP_START ))"
+    fi
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
