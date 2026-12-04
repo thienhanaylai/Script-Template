@@ -44,7 +44,7 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
 ```
 
-Script cài snap, ghi `objectstore` mẫu vào:
+Lần đầu, script cài snap và ghi `objectstore` mẫu vào:
 
 ```text
 /var/snap/nextcloud/current/nextcloud/config/config.php
@@ -52,15 +52,39 @@ Script cài snap, ghi `objectstore` mẫu vào:
 
 với các giá trị `CHANGE_ME_BUCKET`, `CHANGE_ME_ACCESS_KEY`,
 `CHANGE_ME_SECRET_KEY`, `CHANGE_ME_REGION`, rồi dừng **trước** bước tạo admin.
-Sau đó:
+
+Sau đó sửa file cấu hình:
 
 ```bash
 sudo nano /var/snap/nextcloud/current/nextcloud/config/config.php
-# sửa bucket/key/secret/region (và thêm hostname/port nếu không dùng Amazon)
-
-sudo nextcloud.manual-install admin 'MatKhauManh'
-sudo nextcloud.occ config:system:set trusted_domains 1 --value=<IP>
+# thay bucket/key/secret/region (và thêm hostname/port nếu không dùng Amazon)
 ```
+
+Rồi chạy lại cùng lệnh cài:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+Lần chạy lại, script nhận ra `objectstore` đã có cấu hình thật và tự:
+
+- tạo admin với mật khẩu ngẫu nhiên;
+- thêm `localhost` và IP máy chủ vào `trusted_domains`;
+- đặt `overwrite.cli.url`;
+- lưu thông tin vào `~/nextcloud-credentials.txt` (quyền `600`);
+- in admin và mật khẩu trong phần kết quả.
+
+Không cần tự chạy `nextcloud.manual-install` hay
+`config:system:set trusted_domains` nữa. Muốn tự chọn mật khẩu, export trước
+khi chạy lại:
+
+```bash
+export NEXTCLOUD_ADMIN_PASS='MatKhauManh'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+Nếu `config.php` vẫn còn `CHANGE_ME`, script dừng ở trạng thái chờ cấu hình và
+không tạo admin.
 
 ### Cách 2 — cài hoàn chỉnh ngay
 
@@ -72,6 +96,9 @@ export NEXTCLOUD_S3_REGION='ap-southeast-1'
 
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
 ```
+
+Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
+`~/nextcloud-credentials.txt` và in mật khẩu ở phần kết quả.
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|

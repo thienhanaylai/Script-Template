@@ -4,6 +4,7 @@
 # Đây không phải External Storage: toàn bộ file người dùng chính được lưu trên S3.
 # Không truyền thông tin S3: script ghi cấu hình mẫu và chờ cấu hình sau.
 # Truyền đủ biến S3: script ghi cấu hình, tạo admin và hoàn tất luôn.
+# Chạy lại sau khi sửa config.php mẫu: tự tạo admin với mật khẩu ngẫu nhiên.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
@@ -49,7 +50,10 @@ LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 SERVER_IP=""
 NC_VERSION=""
-S3_MODE="" # installed = đã có thông tin S3; pending = chờ cấu hình
+# installed = vừa ghi S3 từ biến môi trường; configured = đọc objectstore có sẵn;
+# pending = còn giá trị CHANGE_ME, chờ người dùng sửa config.php.
+S3_MODE=""
+S3_ENV_READY=0
 S3_BUCKET=""
 S3_KEY=""
 S3_SECRET=""
@@ -300,6 +304,7 @@ load_s3_config() {
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
 
   if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
+    S3_ENV_READY=0
     S3_MODE="pending"
     S3_BUCKET="CHANGE_ME_BUCKET"
     S3_KEY="CHANGE_ME_ACCESS_KEY"
@@ -310,6 +315,7 @@ load_s3_config() {
   else
     [[ -n "$bucket" && -n "$access" && -n "$secret" ]] ||
       die "Cần đủ NEXTCLOUD_S3_BUCKET, NEXTCLOUD_S3_ACCESS_KEY và NEXTCLOUD_S3_SECRET_KEY."
+    S3_ENV_READY=1
     S3_MODE="installed"
     S3_BUCKET="$bucket"
     S3_KEY="$access"
@@ -389,9 +395,25 @@ write_objectstore() {
   rm -f "$tmp"
 }
 
+# Kiểm tra config.php đã có objectstore chưa.
+objectstore_exists() {
+  grep -q "'objectstore'" "$CONFIG_PHP"
+}
+
+# Kiểm tra objectstore còn giá trị mẫu CHANGE_ME chưa.
+objectstore_has_placeholders() {
+  grep -Eq "CHANGE_ME_(BUCKET|ACCESS_KEY|SECRET_KEY|REGION)" "$CONFIG_PHP"
+}
+
+# Đọc tên bucket từ objectstore đã cấu hình trong config.php.
+read_configured_bucket() {
+  sed -n "s/^[[:space:]]*'bucket'[[:space:]]*=>[[:space:]]*'\([^']*\)'.*/\1/p" "$CONFIG_PHP" |
+    head -n 1
+}
+
 # Ghi cấu hình S3 và kiểm tra config; từ chối nếu Nextcloud đã cài.
 prepare_primary_storage() {
-  local out
+  local out placeholder_written=0
   out="$(as_root nextcloud.occ status 2>/dev/null || true)"
   if grep -q 'installed: true' <<<"$out"; then
     die "Nextcloud đã được cài. Không thể chuyển sang primary S3; hãy gỡ và cài lại từ đầu."
@@ -399,7 +421,30 @@ prepare_primary_storage() {
 
   ensure_config_file
   load_s3_config
-  write_objectstore "$(build_objectstore_block)"
+
+  if objectstore_exists; then
+    if objectstore_has_placeholders; then
+      S3_MODE="pending"
+      log "WARN" "config.php đã có objectstore nhưng còn giá trị CHANGE_ME."
+      log "WARN" "Sửa bucket/key/secret/region trong $CONFIG_PHP rồi chạy lại script."
+      if ((S3_ENV_READY)); then
+        log "WARN" "Không ghi đè objectstore hiện có bằng biến môi trường."
+      fi
+    else
+      S3_MODE="configured"
+      S3_BUCKET="$(read_configured_bucket)"
+      [[ -n "$S3_BUCKET" ]] || S3_BUCKET="đã cấu hình trong config.php"
+      log "INFO" "Phát hiện objectstore đã cấu hình; bỏ qua bước ghi."
+    fi
+  else
+    write_objectstore "$(build_objectstore_block)"
+    if ((S3_ENV_READY)); then
+      S3_MODE="installed"
+    else
+      S3_MODE="pending"
+      placeholder_written=1
+    fi
+  fi
 
   out="$(as_root nextcloud.occ status 2>&1 || true)"
   if grep -Eqi 'parse error|syntax error' <<<"$out"; then
@@ -408,11 +453,19 @@ prepare_primary_storage() {
 
   SERVER_IP="$(detect_ip 2>/dev/null || true)"
 
-  if [[ "$S3_MODE" == installed ]]; then
-    log "INFO" "Đã ghi cấu hình S3 primary cho bucket: $S3_BUCKET."
-  else
-    log "WARN" "Chưa có thông tin S3; đã ghi cấu hình mẫu vào config.php."
-  fi
+  case "$S3_MODE" in
+    installed)
+      log "INFO" "Đã ghi cấu hình S3 primary cho bucket: $S3_BUCKET."
+      ;;
+    configured)
+      log "INFO" "S3 primary đã có trong config.php; sẵn sàng tạo admin với mật khẩu ngẫu nhiên."
+      ;;
+    pending)
+      if ((placeholder_written)); then
+        log "WARN" "Chưa có thông tin S3; đã ghi cấu hình mẫu vào config.php."
+      fi
+      ;;
+  esac
 }
 
 # ===== 7. Tạo admin, kiểm tra và báo cáo =====
@@ -445,9 +498,12 @@ write_credentials() {
   CRED_FILE="$file"
 }
 
-# Tạo admin khi đã có đủ thông tin S3.
+# Tạo admin khi S3 vừa được ghi hoặc đã có cấu hình thật trong config.php.
 create_admin() {
-  [[ "$S3_MODE" == installed ]] || return 0
+  case "$S3_MODE" in
+    installed | configured) ;;
+    *) return 0 ;;
+  esac
 
   [[ -n "$ADMIN_PASS" ]] || ADMIN_PASS="$(random_pass)"
   log "INFO" "Tạo tài khoản quản trị '$ADMIN_USER' với primary storage S3."
@@ -550,9 +606,9 @@ print_summary() {
   printf 'Loại lưu trữ: S3 primary (objectstore)\n'
   printf 'Nextcloud  : %s (snap)\n' "${NC_VERSION:-chưa cài admin}"
   if [[ "$S3_MODE" == pending ]]; then
-    printf 'S3 primary : chưa cấu hình (đã ghi mẫu vào config)\n'
+    printf 'S3 primary : chưa cấu hình (đang dùng giá trị mẫu trong config)\n'
   else
-    printf 'S3 primary : %s\n' "${S3_BUCKET:-chưa cấu hình}"
+    printf 'S3 primary : %s\n' "${S3_BUCKET:-đã cấu hình trong config.php}"
   fi
   printf 'Config     : %s\n' "$CONFIG_PHP"
   if [[ -n "$SERVER_IP" ]]; then
@@ -574,7 +630,7 @@ print_summary() {
   fi
 
   if ((code == 0)); then
-    if [[ "$S3_MODE" == installed ]]; then
+    if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
       printf 'Admin      : %s\n' "$ADMIN_USER"
       printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
       printf 'Lưu tại    : %s\n' "$CRED_FILE"
@@ -587,9 +643,11 @@ print_summary() {
       printf '1. Sửa %s\n' "$CONFIG_PHP"
       printf '   thay CHANGE_ME_BUCKET, CHANGE_ME_ACCESS_KEY, CHANGE_ME_SECRET_KEY,\n'
       printf '   CHANGE_ME_REGION (hoặc thêm hostname/port nếu không dùng Amazon).\n'
-      printf "2. sudo nextcloud.manual-install %s 'MatKhauCuaBan'\n" "$ADMIN_USER"
-      printf '3. sudo nextcloud.occ config:system:set trusted_domains 1 --value=%s\n' "${SERVER_IP:-<IP>}"
-      printf '4. Mở http://%s\n' "${SERVER_IP:-<IP>}"
+      printf '2. Chạy lại cùng lệnh cài để tự tạo admin với mật khẩu ngẫu nhiên,\n'
+      printf '   thêm trusted_domains và hoàn tất cài đặt.\n'
+      printf "   Muốn tự chọn mật khẩu: export NEXTCLOUD_ADMIN_PASS='MatKhauCuaBan'\n"
+      printf '   trước khi chạy lại.\n'
+      printf '3. Mở http://%s\n' "${SERVER_IP:-<IP>}"
     fi
   else
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
@@ -623,7 +681,7 @@ on_exit() {
 }
 
 # ===== 8. Luồng chính =====
-# Cài snap → ghi objectstore S3 → tạo admin (nếu đủ thông tin) → xác minh.
+# Cài snap → ghi/đọc objectstore S3 → tạo admin (nếu S3 đã sẵn sàng) → xác minh.
 main() {
   [[ -n "${HOME:-}" ]] || {
     printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
@@ -645,7 +703,7 @@ main() {
   run_step "Cài Nextcloud Snap" install_nextcloud
   run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
-  if [[ "$S3_MODE" == installed ]]; then
+  if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
     run_step "Tạo tài khoản admin" create_admin
     run_step "Xác minh Nextcloud" verify_nextcloud
   fi
