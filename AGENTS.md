@@ -4,9 +4,6 @@
 
 - Chỉ chỉnh sửa `OpenClaw-Linux-Installer/` và `Nextcloud-Linux-Installer/`
   khi người dùng yêu cầu.
-- **Không chỉnh sửa `HocVPS-Linux-Installer/`** (script và README). Coi thư mục
-  này là vendored/off-limits, trừ khi người dùng yêu cầu rõ ràng.
-- Nếu một yêu cầu buộc phải thay đổi HocVPS, dừng lại và hỏi trước.
 
 ## Bảo mật
 
