@@ -146,6 +146,46 @@ check_space() {
   log "INFO" "Dung lượng trống ${label}: ${mb} MB"
 }
 
+# Kiểm tra sớm biến S3 external để không cài xong mới báo lỗi.
+validate_s3_env() {
+  local bucket="${NEXTCLOUD_S3_BUCKET:-}"
+  local access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
+  local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
+  local hostname="${NEXTCLOUD_S3_HOSTNAME:-}"
+  local port="${NEXTCLOUD_S3_PORT:-}"
+  local mount="${NEXTCLOUD_S3_MOUNT:-/S3}"
+
+  if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
+    return 0
+  fi
+
+  [[ -n "$bucket" && -n "$access" && -n "$secret" ]] ||
+    die "Cần đủ NEXTCLOUD_S3_BUCKET, NEXTCLOUD_S3_ACCESS_KEY và NEXTCLOUD_S3_SECRET_KEY."
+  while [[ "$mount" == */ && "$mount" != "/" ]]; do
+    mount="${mount%/}"
+  done
+  [[ "$mount" =~ ^/[A-Za-z0-9._/-]+$ && "$mount" != "/" && "$mount" != *".."* ]] ||
+    die "NEXTCLOUD_S3_MOUNT không hợp lệ: ${NEXTCLOUD_S3_MOUNT:-<trống>}."
+  if [[ "$hostname" == http://* || "$hostname" == https://* || "$hostname" == */* ]]; then
+    die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $hostname."
+  fi
+  if [[ -n "$port" ]]; then
+    [[ "$port" =~ ^[0-9]+$ ]] || die "NEXTCLOUD_S3_PORT phải là số: $port."
+    ((10#$port >= 1 && 10#$port <= 65535)) ||
+      die "NEXTCLOUD_S3_PORT phải trong khoảng 1-65535: $port."
+  fi
+  case "${NEXTCLOUD_S3_USE_SSL:-true}" in
+    1 | true | yes | on) ;;
+    0 | false | no | off) ;;
+    *) die "NEXTCLOUD_S3_USE_SSL chỉ nhận true/false." ;;
+  esac
+  case "${NEXTCLOUD_S3_PATH_STYLE:-false}" in
+    1 | true | yes | on) ;;
+    0 | false | no | off) ;;
+    *) die "NEXTCLOUD_S3_PATH_STYLE chỉ nhận true/false." ;;
+  esac
+}
+
 # Kiểm tra sớm các điều kiện có thể làm hỏng quá trình cài.
 preflight_environment() {
   local arch mem swap total
@@ -153,6 +193,8 @@ preflight_environment() {
   # Nextcloud Snap chính thức hỗ trợ Ubuntu.
   [[ "$(os_id)" == ubuntu ]] ||
     die "Script này dành cho Ubuntu (Nextcloud Snap chính thức hỗ trợ Ubuntu)."
+  [[ -d /run/systemd/system ]] ||
+    die "Nextcloud Snap cần systemd; không chạy được trong container/WSL thiếu systemd."
 
   # HOME và thư mục log phải dùng được.
   [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] ||
@@ -172,6 +214,7 @@ preflight_environment() {
 
   # Snap và dữ liệu nằm trên /var.
   check_space "hệ thống (/var)" /var
+  [[ -d /var/snap ]] && check_space "dữ liệu snap (/var/snap)" /var/snap
 
   # RAM thấp dễ khiến Apache/PHP/DB bị dừng giữa chừng.
   if [[ -r /proc/meminfo ]]; then
@@ -191,11 +234,13 @@ preflight_environment() {
   fi
 
   # Kiểm tra tài khoản/mật khẩu tùy chỉnh nếu có.
-  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._@-]+$ ]] ||
+  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] ||
     die "NEXTCLOUD_ADMIN_USER không hợp lệ: $ADMIN_USER."
   if [[ -n "$ADMIN_PASS" && ${#ADMIN_PASS} -lt 8 ]]; then
     die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
   fi
+
+  validate_s3_env
 }
 
 # ===== 4. Chuẩn bị snapd =====
@@ -304,17 +349,27 @@ write_credentials() {
   CRED_FILE="$file"
 }
 
-# Tạo admin và đặt các giá trị mặc định tối thiểu; phần còn lại để sau.
-configure_nextcloud() {
-  local attempts=0 status_out=""
-
-  # Chờ occ sẵn sàng sau khi snap khởi động dịch vụ.
-  until as_root nextcloud.occ status >/dev/null 2>&1; do
+# Chờ nextcloud.occ sẵn sàng sau khi snap khởi động dịch vụ.
+wait_for_occ() {
+  local attempts=0 out=""
+  until out="$(as_root nextcloud.occ status 2>&1)"; do
+    if grep -Eqi 'parse error|syntax error' <<<"$out"; then
+      die "config.php bị lỗi cú pháp: $out"
+    fi
     attempts=$((attempts + 1))
-    ((attempts < 30)) || die "nextcloud.occ chưa sẵn sàng sau 60 giây."
+    ((attempts < 30)) || die "nextcloud.occ chưa sẵn sàng sau 60 giây: $out"
     sleep 2
   done
+  if grep -Eqi 'parse error|syntax error' <<<"$out"; then
+    die "config.php bị lỗi cú pháp: $out"
+  fi
+}
 
+# Tạo admin và đặt các giá trị mặc định tối thiểu; phần còn lại để sau.
+configure_nextcloud() {
+  local status_out=""
+
+  wait_for_occ
   status_out="$(as_root nextcloud.occ status 2>/dev/null || true)"
   if grep -q 'installed: true' <<<"$status_out"; then
     log "INFO" "Nextcloud đã được cấu hình trước đó; giữ nguyên tài khoản."
@@ -347,13 +402,7 @@ configure_external_storage() {
   local out mounts bucket hostname region port access secret mount use_ssl path_style
   local -a args
 
-  # files_external bị tắt mặc định; bật để dùng S3/external storage.
-  if ! out="$(as_root nextcloud.occ app:enable files_external 2>&1)"; then
-    grep -qi 'already enabled' <<<"$out" ||
-      die "Không bật được app files_external: $out"
-  fi
-  EXTERNAL_STORAGE=1
-  log "INFO" "Đã bật External Storage (files_external)."
+  validate_s3_env
 
   bucket="${NEXTCLOUD_S3_BUCKET:-}"
   hostname="${NEXTCLOUD_S3_HOSTNAME:-}"
@@ -362,19 +411,22 @@ configure_external_storage() {
   access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
   secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
   mount="${NEXTCLOUD_S3_MOUNT:-/S3}"
+  while [[ "$mount" == */ && "$mount" != "/" ]]; do
+    mount="${mount%/}"
+  done
+
+  # files_external bị tắt mặc định; bật để dùng S3/external storage.
+  if ! out="$(as_root nextcloud.occ app:enable files_external 2>&1)"; then
+    grep -qi 'already enabled' <<<"$out" ||
+      die "Không bật được app files_external: $out"
+  fi
+  EXTERNAL_STORAGE=1
+  log "INFO" "Đã bật External Storage (files_external)."
 
   # Không có thông tin S3: chỉ bật app, phần còn lại cấu hình trong UI.
   if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
     log "INFO" "Chưa cấu hình S3; thêm tại Settings → External storage."
     return 0
-  fi
-
-  [[ -n "$bucket" && -n "$access" && -n "$secret" ]] ||
-    die "Cần đủ NEXTCLOUD_S3_BUCKET, NEXTCLOUD_S3_ACCESS_KEY và NEXTCLOUD_S3_SECRET_KEY."
-  [[ "$mount" =~ ^/[A-Za-z0-9._/-]+$ ]] ||
-    die "NEXTCLOUD_S3_MOUNT không hợp lệ: $mount."
-  if [[ -n "$port" && ! "$port" =~ ^[0-9]+$ ]]; then
-    die "NEXTCLOUD_S3_PORT phải là số: $port."
   fi
 
   # Chuẩn hóa boolean cho backend amazons3.

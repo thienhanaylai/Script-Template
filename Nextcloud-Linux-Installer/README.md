@@ -322,6 +322,13 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - App `files_external` được bật sẵn; nếu không dùng, tắt bằng
   `sudo nextcloud.occ app:disable files_external`.
 - Thông tin S3 chỉ dùng khi tạo mount, không được ghi vào file credentials.
+- Biến S3 (`bucket`, `key`, `secret`, `port`, `hostname`, `mount`) được kiểm
+  tra trước khi cài snap để tránh cài xong mới báo lỗi.
+- Với S3 primary, script sao lưu `config.php` thành
+  `config.php.bak.<timestamp>` trước khi thêm `objectstore`, và đọc/ghi file
+  qua `sudo` nên vẫn chạy được bằng user thường.
+- Nextcloud Snap cần systemd; script từ chối chạy trong container/WSL không có
+  systemd.
 
 ## Log
 

@@ -165,6 +165,8 @@ preflight_environment() {
 
   [[ "$(os_id)" == ubuntu ]] ||
     die "Script này dành cho Ubuntu (Nextcloud Snap chính thức hỗ trợ Ubuntu)."
+  [[ -d /run/systemd/system ]] ||
+    die "Nextcloud Snap cần systemd; không chạy được trong container/WSL thiếu systemd."
   [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] ||
     die "HOME không hợp lệ hoặc không ghi được: ${HOME:-<trống>}."
 
@@ -179,6 +181,7 @@ preflight_environment() {
   esac
 
   check_space "hệ thống (/var)" /var
+  [[ -d /var/snap ]] && check_space "dữ liệu snap (/var/snap)" /var/snap
 
   if [[ -r /proc/meminfo ]]; then
     mem="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
@@ -195,11 +198,14 @@ preflight_environment() {
     die "Cổng 80 đang được dùng bởi dịch vụ khác. Dừng Apache/Nginx cũ rồi chạy lại."
   fi
 
-  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9._@-]+$ ]] ||
+  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] ||
     die "NEXTCLOUD_ADMIN_USER không hợp lệ: $ADMIN_USER."
   if [[ -n "$ADMIN_PASS" && ${#ADMIN_PASS} -lt 8 ]]; then
     die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
   fi
+
+  # Kiểm tra sớm S3 để không cài snap xong mới phát hiện biến sai.
+  load_s3_config
 }
 
 # ===== 4. Chuẩn bị snapd =====
@@ -214,8 +220,10 @@ as_root() {
 
 # Chạy lệnh snap, hiển thị tiến độ qua pseudo-TTY nếu có.
 snap_run() {
+  local args
   if command -v script >/dev/null 2>&1; then
-    as_root script -q -e -c "snap $*" /dev/null </dev/null
+    printf -v args '%q ' "$@"
+    as_root script -q -e -c "snap $args" /dev/null </dev/null
   else
     as_root snap "$@"
   fi
@@ -288,13 +296,29 @@ detect_ip() {
   printf '%s' "$ip"
 }
 
-# Chờ file config.php do snap tạo ra.
+# Chờ file config.php do snap tạo ra (đọc được bằng quyền root).
 ensure_config_file() {
   for _ in {1..30}; do
-    [[ -s "$CONFIG_PHP" ]] && return 0
+    as_root test -s "$CONFIG_PHP" && return 0
     sleep 2
   done
   die "Không thấy config.php tại $CONFIG_PHP."
+}
+
+# Chờ nextcloud.occ sẵn sàng sau khi snap cài/khởi động.
+wait_for_occ() {
+  local attempts=0 out=""
+  until out="$(as_root nextcloud.occ status 2>&1)"; do
+    if grep -Eqi 'parse error|syntax error' <<<"$out"; then
+      die "config.php bị lỗi cú pháp: $out"
+    fi
+    attempts=$((attempts + 1))
+    ((attempts < 30)) || die "nextcloud.occ chưa sẵn sàng sau 60 giây: $out"
+    sleep 2
+  done
+  if grep -Eqi 'parse error|syntax error' <<<"$out"; then
+    die "config.php bị lỗi cú pháp: $out"
+  fi
 }
 
 # Đọc biến môi trường S3; đặt placeholder nếu chưa cấu hình.
@@ -325,25 +349,35 @@ load_s3_config() {
     S3_PORT="${NEXTCLOUD_S3_PORT:-}"
   fi
 
-  if [[ -n "$S3_PORT" && ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
-    die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
+  if [[ "$S3_HOSTNAME" == http://* || "$S3_HOSTNAME" == https://* || "$S3_HOSTNAME" == */* ]]; then
+    die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
+  fi
+  if [[ -n "$S3_PORT" ]]; then
+    [[ "$S3_PORT" =~ ^[0-9]+$ ]] || die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
+    ((10#$S3_PORT >= 1 && 10#$S3_PORT <= 65535)) ||
+      die "NEXTCLOUD_S3_PORT phải trong khoảng 1-65535: $S3_PORT."
+  fi
+  if ((S3_ENV_READY)) && [[ -z "$S3_HOSTNAME" && -z "$S3_REGION" ]]; then
+    log "WARN" "Không có hostname/region S3; backend dùng region mặc định eu-west-1."
   fi
 
-  case "${NEXTCLOUD_S3_USE_SSL:-true}" in
-    1 | true | yes | on) S3_USE_SSL=true ;;
-    0 | false | no | off) S3_USE_SSL=false ;;
-    *) die "NEXTCLOUD_S3_USE_SSL chỉ nhận true/false." ;;
-  esac
-  case "${NEXTCLOUD_S3_PATH_STYLE:-false}" in
-    1 | true | yes | on) S3_PATH_STYLE=true ;;
-    0 | false | no | off) S3_PATH_STYLE=false ;;
-    *) die "NEXTCLOUD_S3_PATH_STYLE chỉ nhận true/false." ;;
-  esac
-  case "${NEXTCLOUD_S3_AUTOCREATE:-true}" in
-    1 | true | yes | on) S3_AUTOCREATE=true ;;
-    0 | false | no | off) S3_AUTOCREATE=false ;;
-    *) die "NEXTCLOUD_S3_AUTOCREATE chỉ nhận true/false." ;;
-  esac
+  if ((S3_ENV_READY)); then
+    case "${NEXTCLOUD_S3_USE_SSL:-true}" in
+      1 | true | yes | on) S3_USE_SSL=true ;;
+      0 | false | no | off) S3_USE_SSL=false ;;
+      *) die "NEXTCLOUD_S3_USE_SSL chỉ nhận true/false." ;;
+    esac
+    case "${NEXTCLOUD_S3_PATH_STYLE:-false}" in
+      1 | true | yes | on) S3_PATH_STYLE=true ;;
+      0 | false | no | off) S3_PATH_STYLE=false ;;
+      *) die "NEXTCLOUD_S3_PATH_STYLE chỉ nhận true/false." ;;
+    esac
+    case "${NEXTCLOUD_S3_AUTOCREATE:-true}" in
+      1 | true | yes | on) S3_AUTOCREATE=true ;;
+      0 | false | no | off) S3_AUTOCREATE=false ;;
+      *) die "NEXTCLOUD_S3_AUTOCREATE chỉ nhận true/false." ;;
+    esac
+  fi
 }
 
 # Tạo khối 'objectstore' => [...] cho config.php.
@@ -376,53 +410,82 @@ build_objectstore_block() {
 }
 
 # Chèn khối objectstore vào config.php ngay trước dòng ); cuối file.
+# Đọc/ghi config.php qua as_root để chạy được bằng user + sudo.
 write_objectstore() {
-  local block="$1" tmp
-  if grep -q "'objectstore'" "$CONFIG_PHP"; then
+  local block="$1" tmp edited backup
+  if as_root grep -q "'objectstore'" "$CONFIG_PHP"; then
     die "config.php đã có objectstore; không ghi đè. Dùng instance mới hoặc sửa trực tiếp."
   fi
 
   tmp="$(mktemp)"
+  edited="$(mktemp)"
+  if ! as_root cat "$CONFIG_PHP" >"$tmp"; then
+    rm -f "$tmp" "$edited"
+    die "Không đọc được $CONFIG_PHP bằng quyền root."
+  fi
   if ! BLOCK="$block" awk '
     /^\);[[:space:]]*$/ && !done { print ENVIRON["BLOCK"]; done = 1 }
     { print }
     END { if (!done) exit 3 }
-  ' "$CONFIG_PHP" >"$tmp"; then
-    rm -f "$tmp"
+  ' "$tmp" >"$edited"; then
+    rm -f "$tmp" "$edited"
     die "Không chèn được objectstore vào $CONFIG_PHP (không thấy dòng );)."
   fi
-  cat "$tmp" >"$CONFIG_PHP"
-  rm -f "$tmp"
+
+  backup="$CONFIG_PHP.bak.$(date '+%Y%m%d-%H%M%S')-$$"
+  as_root cp -p "$CONFIG_PHP" "$backup" ||
+    {
+      rm -f "$tmp" "$edited"
+      die "Không sao lưu được config.php trước khi sửa."
+    }
+  if ! as_root tee "$CONFIG_PHP" >/dev/null <"$edited"; then
+    as_root cp -p "$backup" "$CONFIG_PHP" >/dev/null 2>&1 || true
+    rm -f "$tmp" "$edited"
+    die "Không ghi được objectstore vào config.php; đã cố khôi phục bản sao lưu."
+  fi
+
+  rm -f "$tmp" "$edited"
+  log "INFO" "Đã sao lưu config.php: $backup"
 }
 
 # Kiểm tra config.php đã có objectstore chưa.
 objectstore_exists() {
-  grep -q "'objectstore'" "$CONFIG_PHP"
+  as_root grep -q "'objectstore'" "$CONFIG_PHP"
 }
 
 # Kiểm tra objectstore còn giá trị mẫu CHANGE_ME chưa.
 objectstore_has_placeholders() {
-  grep -Eq "CHANGE_ME_(BUCKET|ACCESS_KEY|SECRET_KEY|REGION)" "$CONFIG_PHP"
+  as_root grep -Eq "CHANGE_ME_(BUCKET|ACCESS_KEY|SECRET_KEY|REGION)" "$CONFIG_PHP"
+}
+
+# Kiểm tra objectstore hiện tại có phải backend S3 không.
+objectstore_is_s3() {
+  as_root grep -Eq 'ObjectStore.*S3' "$CONFIG_PHP"
 }
 
 # Đọc tên bucket từ objectstore đã cấu hình trong config.php.
 read_configured_bucket() {
-  sed -n "s/^[[:space:]]*'bucket'[[:space:]]*=>[[:space:]]*'\([^']*\)'.*/\1/p" "$CONFIG_PHP" |
-    head -n 1
+  as_root sed -n "s/^[[:space:]]*'bucket'[[:space:]]*=>[[:space:]]*'\([^']*\)'.*/\1/p" "$CONFIG_PHP" |
+    sed -n '1p'
 }
 
 # Ghi cấu hình S3 và kiểm tra config; từ chối nếu Nextcloud đã cài.
 prepare_primary_storage() {
   local out placeholder_written=0
+  ensure_config_file
+  wait_for_occ
+
   out="$(as_root nextcloud.occ status 2>/dev/null || true)"
   if grep -q 'installed: true' <<<"$out"; then
     die "Nextcloud đã được cài. Không thể chuyển sang primary S3; hãy gỡ và cài lại từ đầu."
   fi
 
-  ensure_config_file
   load_s3_config
 
   if objectstore_exists; then
+    if ! objectstore_is_s3; then
+      die "config.php có objectstore nhưng không phải S3; không thể tiếp tục."
+    fi
     if objectstore_has_placeholders; then
       S3_MODE="pending"
       log "WARN" "config.php đã có objectstore nhưng còn giá trị CHANGE_ME."
@@ -505,6 +568,7 @@ create_admin() {
     *) return 0 ;;
   esac
 
+  wait_for_occ
   [[ -n "$ADMIN_PASS" ]] || ADMIN_PASS="$(random_pass)"
   log "INFO" "Tạo tài khoản quản trị '$ADMIN_USER' với primary storage S3."
   as_root nextcloud.manual-install "$ADMIN_USER" "$ADMIN_PASS" ||
