@@ -38,8 +38,9 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
 > dữ liệu vì sẽ làm file cũ không truy cập được.
 
-> Bucket Primary Storage phải **riêng và trống**. Không dùng bucket đang chứa
-> website, Joomla, WordPress, file backup hoặc dữ liệu của ứng dụng khác.
+> Có thể dùng bucket có sẵn nếu đặt **Object prefix** riêng, ví dụ
+> `nextcloud/`. Dữ liệu Nextcloud sẽ nằm dưới prefix đó, không đụng Joomla,
+> WordPress hoặc backup. Bucket mới/trống thì giữ mặc định `urn:oid:`.
 
 ### Cách 1 — nhập cấu hình khi cài (mặc định)
 
@@ -52,11 +53,13 @@ Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từ
 1. **Loại S3 trước**: Amazon S3 hoặc S3 compatible (MinIO/Ceph/R2/khác).
 2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port.
 3. Bucket S3.
-4. Access key.
-5. Secret key (không hiển thị khi nhập).
-6. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
-7. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
-8. Tự tạo bucket nếu chưa có.
+4. Object prefix: `urn:oid:` cho bucket mới/trống, hoặc prefix riêng như
+   `nextcloud/` khi dùng bucket có sẵn.
+5. Access key.
+6. Secret key (không hiển thị khi nhập).
+7. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
+8. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
+9. Tự tạo bucket nếu chưa có.
 
 Với S3 compatible, API endpoint có thể nhập đầy đủ như
 `https://s3.example.com:9000`; script tự tách host, port và HTTPS. Nhập hostname
@@ -93,7 +96,8 @@ Với Long Vân, chọn:
 
 ```text
 API endpoint : https://s3-hn1-api.longvan.vn
-Bucket       : ngogiabao-nextcloud   # bucket mới, riêng và trống
+Bucket       : ngogiabao-test   # bucket có sẵn
+Object prefix: nextcloud/       # tách dữ liệu Nextcloud khỏi Joomla/WordPress
 Region       : HN (hoặc để trống)
 Port         : 443
 HTTPS        : Y
@@ -152,6 +156,7 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
 | `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
+| `NEXTCLOUD_S3_OBJECT_PREFIX` | `urn:oid:` | Prefix object; dùng `nextcloud/` khi bucket có sẵn |
 | `NEXTCLOUD_S3_SIGNATURE` | `v4` | Kiểu chữ ký S3: `v4` hoặc `v2` |
 | `NEXTCLOUD_S3_NONINTERACTIVE` | `0` | Đặt `1` để không hỏi tương tác |
 
@@ -414,8 +419,9 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   giữ để sửa và chạy lại.
 - Tài khoản S3 cần quyền `HeadBucket`, `PutObject`, `DeleteObject`; nếu bật
   autocreate thì cần thêm quyền tạo bucket.
-- Primary Storage cần bucket **riêng và trống**. Script kiểm tra bucket có object
-  và dừng nếu bucket đang chứa dữ liệu khác.
+- Primary Storage có thể dùng bucket có sẵn nếu đặt `objectPrefix` riêng, ví dụ
+  `nextcloud/`. Script chỉ kiểm tra object dưới prefix đó; bucket mới/trống thì
+  giữ mặc định `urn:oid:`.
 - Region có thể để trống; khi đó Nextcloud dùng mặc định `eu-west-1`. Nếu bạn
   nhập region, script dùng `GetBucketLocation` để kiểm tra và báo nếu lệch.
 - Script thêm `request_checksum_calculation` và `response_checksum_validation`

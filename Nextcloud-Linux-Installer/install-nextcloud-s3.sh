@@ -66,6 +66,7 @@ S3_PORT=""
 S3_USE_SSL="true"
 S3_PATH_STYLE="false"
 S3_AUTOCREATE="true"
+S3_OBJECT_PREFIX="urn:oid:"
 S3_SIGNATURE="v4"
 SIGNATURE_VALUE=""
 ENDPOINT_HOST=""
@@ -504,11 +505,12 @@ prompt_s3_config() {
   local autocreate="true" default_ssl="true" default_path="true"
   local default_autocreate="true" default_provider=1 default_signature="v4"
   local default_port="443" endpoint=""
+  local object_prefix="${NEXTCLOUD_S3_OBJECT_PREFIX:-urn:oid:}"
 
   printf '\n' >&4
   printf 'Cấu hình S3 Primary Storage\n' >&4
   printf 'Nhấn Enter để dùng giá trị trong ngoặc hoặc mặc định.\n' >&4
-  printf 'Bucket phải riêng và trống, không dùng chung với website/backup.\n' >&4
+  printf 'Bucket có thể dùng sẵn; đặt Object prefix riêng (ví dụ nextcloud/) để tách dữ liệu.\n' >&4
 
   # 1. Hỏi loại S3 trước.
   if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
@@ -585,6 +587,15 @@ prompt_s3_config() {
     bucket="$PROMPT_VALUE"
   fi
 
+  if [[ -n "${NEXTCLOUD_S3_OBJECT_PREFIX:-}" ]]; then
+    object_prefix="${NEXTCLOUD_S3_OBJECT_PREFIX}"
+    printf 'Object prefix: %s (từ biến môi trường)\n' "$object_prefix" >&4
+  else
+    ask_value "Object prefix (bucket có sẵn: ví dụ nextcloud/)" "urn:oid:"
+    object_prefix="$PROMPT_VALUE"
+  fi
+  [[ -n "$object_prefix" ]] || object_prefix="urn:oid:"
+
   if [[ -n "$access" ]]; then
     printf 'Access Key ID: %s (từ biến môi trường)\n' "$access" >&4
   else
@@ -646,6 +657,7 @@ prompt_s3_config() {
   S3_USE_SSL="$ssl"
   S3_PATH_STYLE="$path_style"
   S3_AUTOCREATE="$autocreate"
+  S3_OBJECT_PREFIX="$object_prefix"
 }
 
 # Kiểm tra các giá trị S3 đã có trong biến toàn cục.
@@ -655,6 +667,10 @@ validate_s3_values() {
   fi
   if [[ -n "$S3_HOSTNAME" && ! "$S3_HOSTNAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     die "NEXTCLOUD_S3_HOSTNAME không hợp lệ: $S3_HOSTNAME."
+  fi
+  if [[ -z "$S3_OBJECT_PREFIX" || "$S3_OBJECT_PREFIX" == /* || "$S3_OBJECT_PREFIX" == *".."* ||
+    ! "$S3_OBJECT_PREFIX" =~ ^[A-Za-z0-9._-][A-Za-z0-9._:/-]*$ ]]; then
+    die "Object prefix không hợp lệ: $S3_OBJECT_PREFIX."
   fi
   if [[ -n "$S3_PORT" ]]; then
     [[ "$S3_PORT" =~ ^[0-9]+$ ]] || die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
@@ -676,6 +692,7 @@ load_s3_config() {
   local bucket="${NEXTCLOUD_S3_BUCKET:-}"
   local access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
+  S3_OBJECT_PREFIX="${NEXTCLOUD_S3_OBJECT_PREFIX:-urn:oid:}"
   S3_ENV_PARTIAL=0
 
   if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
@@ -735,7 +752,8 @@ build_objectstore_block() {
     "    'arguments' => [" \
     "      'bucket' => '$(php_escape "$S3_BUCKET")'," \
     "      'key' => '$(php_escape "$S3_KEY")'," \
-    "      'secret' => '$(php_escape "$S3_SECRET")',"
+    "      'secret' => '$(php_escape "$S3_SECRET")'," \
+    "      'objectPrefix' => '$(php_escape "$S3_OBJECT_PREFIX")',"
 
   if [[ -n "$S3_HOSTNAME" ]]; then
     printf "      'hostname' => '%s',\n" "$(php_escape "$S3_HOSTNAME")"
@@ -935,7 +953,7 @@ write_credentials() {
 
 # Kiểm tra kết nối S3 thật bằng AWS SDK trong Nextcloud Snap.
 test_s3_connection() {
-  local script out reason loc php_cmd
+  local script out reason loc prefix php_cmd
   local snap_common="${NEXTCLOUD_SNAP_COMMON:-/var/snap/nextcloud/common}"
   local snap_php="${NEXTCLOUD_SNAP_PHP:-/snap/nextcloud/current/bin/run-php}"
   local -a runner_cmd
@@ -968,6 +986,8 @@ $port = $params['port'] ?? getenv('NC_S3_PORT');
 $autocreate = array_key_exists('autocreate', $params)
     ? (bool)$params['autocreate']
     : filter_var(getenv('NC_S3_AUTOCREATE') ?: 'true', FILTER_VALIDATE_BOOLEAN);
+$objectPrefix = $params['objectPrefix'] ?? getenv('NC_S3_OBJECT_PREFIX');
+$objectPrefix = $objectPrefix ?: 'urn:oid:';
 $useSsl = array_key_exists('use_ssl', $params)
     ? (bool)$params['use_ssl']
     : filter_var(getenv('NC_S3_USE_SSL') ?: 'true', FILTER_VALIDATE_BOOLEAN);
@@ -1042,16 +1062,20 @@ try {
     }
 
     try {
-        $listed = $client->listObjectsV2(['Bucket' => $bucket, 'MaxKeys' => 1]);
+        $listed = $client->listObjectsV2([
+            'Bucket' => $bucket,
+            'MaxKeys' => 1,
+            'Prefix' => $objectPrefix,
+        ]);
         if ((int)$listed->get('KeyCount') > 0 || !empty($listed->get('Contents'))) {
-            echo "BUCKET_NOT_EMPTY\n";
+            echo "PREFIX_NOT_EMPTY:" . $objectPrefix . "\n";
             exit(4);
         }
     } catch (\Throwable $e) {
-        // Không có quyền ListBucket: bỏ qua kiểm tra rỗng, vẫn test ghi/xoá bên dưới.
+        // Không có quyền ListBucket: bỏ qua kiểm tra prefix, vẫn test ghi/xoá bên dưới.
     }
 
-    $testKey = '.nextcloud-install-test-' . bin2hex(random_bytes(8));
+    $testKey = $objectPrefix . '.nextcloud-install-test-' . bin2hex(random_bytes(8));
     $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => 'ok']);
     $client->deleteObject(['Bucket' => $bucket, 'Key' => $testKey]);
     echo "OK\n";
@@ -1103,8 +1127,10 @@ PHP
 
   as_root rm -f "$script"
   case "$out" in
-    *BUCKET_NOT_EMPTY*)
-      die "Bucket đang có object. Nextcloud Primary Storage cần bucket riêng và trống; dùng bucket mới hoặc xóa dữ liệu cũ."
+    *PREFIX_NOT_EMPTY:*)
+      prefix="${out#*PREFIX_NOT_EMPTY:}"
+      prefix="${prefix%%$'\n'*}"
+      die "Prefix '$prefix' đã có object trong bucket. Chọn object prefix khác (ví dụ nextcloud/) hoặc xóa dữ liệu dưới prefix đó."
       ;;
     *REGION_MISMATCH:*)
       loc="${out#*REGION_MISMATCH:}"
