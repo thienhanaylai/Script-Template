@@ -1,8 +1,17 @@
 # Nextcloud Snap — Ubuntu Quick Installer
 
 Script cài **Nextcloud** theo cách đơn giản nhất trên Ubuntu bằng Snap chính
-thức. Mặc định script không hỏi gì, tạo tài khoản quản trị với mật khẩu ngẫu
-nhiên, chạy HTTP trên cổng 80 và để các cấu hình khác làm sau.
+thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên dưới.
+
+## Chọn đúng loại S3
+
+| File cài | Loại lưu trữ | Dữ liệu chính | Cách Nextcloud dùng S3 |
+|---|---|---|---|
+| `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
+| `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
+
+> Không dùng `install-nextcloud-s3.sh` cho instance đã có dữ liệu. Primary
+> Storage phải được chọn ngay từ lúc cài mới.
 
 ## Yêu cầu
 
@@ -14,16 +23,17 @@ nhiên, chạy HTTP trên cổng 80 và để các cấu hình khác làm sau.
 
 Script tự cài `snapd` nếu máy chưa có.
 
-## Chạy một lệnh
+## Cài mặc định — S3 External Storage tùy chọn
 
 ```bash
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
 ```
 
-## Cài với S3 làm primary storage
+## Cài với S3 làm Primary Storage
 
-Dùng script riêng `install-nextcloud-s3.sh`. Toàn bộ file người dùng được lưu
-trên S3 thay vì ổ đĩa local.
+Dùng file riêng `install-nextcloud-s3.sh`. Toàn bộ file người dùng chính được
+lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không phải
+`files_external`.
 
 > Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
 > dữ liệu vì sẽ làm file cũ không truy cập được.
@@ -77,7 +87,7 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 
 Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
 
-## Script làm gì
+## Script `install-nextcloud.sh` làm gì (S3 External)
 
 1. Kiểm tra Ubuntu, kiến trúc, dung lượng, RAM và cổng 80.
 2. Cài `snapd` nếu thiếu và chờ snapd sẵn sàng.
@@ -86,11 +96,11 @@ Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tr�
 5. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
 6. Đặt `overwrite.cli.url` theo IP.
 7. Bật sẵn **External Storage** (`files_external`).
-8. Tạo mount **S3** nếu có đủ biến môi trường S3.
+8. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
 9. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
 10. Xác minh bằng `nextcloud.occ status` và `status.php`.
 
-## Kết quả
+## Kết quả của `install-nextcloud.sh` (S3 External)
 
 Sau khi chạy xong, script in:
 
@@ -105,6 +115,10 @@ Sau khi chạy xong, script in:
 
 Tiến độ cài Snap được hiển thị trực tiếp trong lúc chạy và đồng thời ghi vào
 file log.
+
+Với `install-nextcloud-s3.sh`, phần tổng kết sẽ ghi rõ `S3 primary
+(objectstore)` và bucket S3; không có dòng `S3 external` vì script này không
+dùng `files_external`.
 
 ## Cấu hình sau
 
@@ -129,10 +143,10 @@ sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com
 sudo nextcloud.occ config:system:set overwrite.cli.url --value=https://cloud.example.com
 ```
 
-### Kết nối S3
+### Kết nối S3 External Storage
 
-Script đã bật sẵn app **External storage** (`files_external`). Có hai cách
-thêm S3:
+Phần này chỉ áp dụng cho `install-nextcloud.sh`. Script đã bật sẵn app
+**External storage** (`files_external`). Có hai cách thêm S3:
 
 **Cách 1 — trong giao diện:** Settings → External storage → Add storage →
 Amazon S3 → Access key → điền Bucket, Hostname/Region, Access key, Secret key.
@@ -170,12 +184,33 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/R2 nếu cần `https://host/bucket` |
 
-Lưu ý:
+Lưu ý với S3 External:
 
 - Bucket phải theo quy tắc AWS S3 (không dùng dấu `_`).
 - Nếu không đặt biến S3, script vẫn bật app và bạn cấu hình trong giao diện sau.
 - Chạy lại script với biến S3 sẽ tạo mount nếu mount point chưa tồn tại; mount
   đã có sẽ được giữ nguyên.
+
+### S3 Primary Storage khác gì?
+
+`install-nextcloud-s3.sh` không bật hoặc tạo mount qua `files_external`. Nó ghi
+khối sau vào `config.php` trước khi chạy `nextcloud.manual-install`:
+
+```php
+'objectstore' => [
+  'class' => '\\OC\\Files\\ObjectStore\\S3',
+  // thông tin bucket, key, secret, region/hostname...
+],
+```
+
+Vì vậy:
+
+- **External**: dữ liệu Nextcloud chính vẫn ở local; S3 là thư mục ngoài,
+  nhìn thấy trong `Files` theo mount point như `/S3`.
+- **Primary**: dữ liệu file chính nằm trên S3; bucket phải dành riêng cho
+  instance Nextcloud đó và không được dùng chung với instance khác.
+- Không chuyển một instance đang có dữ liệu sang Primary Storage bằng cách
+  sửa `config.php` thủ công.
 
 ### Cấu hình khác
 
@@ -262,8 +297,8 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 
 ## Log
 
-- Cài đặt, user thường: `~/.local/state/nextcloud-installer/`
-- Cài đặt, root: `/var/log/nextcloud-installer/`
+- Cài đặt S3 external, user thường: `~/.local/state/nextcloud-installer/`
+- Cài đặt S3 external, root: `/var/log/nextcloud-installer/`
 - Cài đặt S3 primary, user thường: `~/.local/state/nextcloud-s3-installer/`
 - Cài đặt S3 primary, root: `/var/log/nextcloud-s3-installer/`
 - Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`

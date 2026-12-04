@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Cài Nextcloud Snap với S3 làm PRIMARY STORAGE.
+# Cài Nextcloud Snap với S3 làm PRIMARY STORAGE (objectstore).
+# Đây không phải External Storage: toàn bộ file người dùng chính được lưu trên S3.
 # Không truyền thông tin S3: script ghi cấu hình mẫu và chờ cấu hình sau.
 # Truyền đủ biến S3: script ghi cấu hình, tạo admin và hoàn tất luôn.
 #
@@ -412,6 +413,7 @@ write_credentials() {
     umask 077
     {
       printf 'Nextcloud  : http://%s\n' "${SERVER_IP:-localhost}"
+      printf 'Storage    : S3 primary (objectstore)\n'
       printf 'Admin user : %s\n' "$ADMIN_USER"
       printf 'Admin pass : %s\n' "$ADMIN_PASS"
       printf 'S3 bucket  : %s\n' "$S3_BUCKET"
@@ -523,6 +525,7 @@ print_summary() {
   printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (S3 PRIMARY) ==========='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s\n' "$(os_name)"
+  printf 'Loại lưu trữ: S3 primary (objectstore)\n'
   printf 'Nextcloud  : %s (snap)\n' "${NC_VERSION:-chưa cài admin}"
   if [[ "$S3_MODE" == pending ]]; then
     printf 'S3 primary : chưa cấu hình (đã ghi mẫu vào config)\n'
@@ -608,6 +611,7 @@ main() {
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
   trap on_exit EXIT
 
+  log "INFO" "Loại cài đặt: S3 PRIMARY STORAGE (objectstore); không dùng files_external."
   log "INFO" "Nextcloud S3 primary trên $(os_name) ($(uname -m))"
   log "INFO" "Log: $LOG_FILE"
   [[ "$(uname -s)" == Linux ]] || die "Script chỉ hỗ trợ Linux."
@@ -616,7 +620,7 @@ main() {
   run_step "Kiểm tra môi trường" preflight_environment
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
-  run_step "Cấu hình S3 primary" prepare_primary_storage
+  run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
   if [[ "$S3_MODE" == installed ]]; then
     run_step "Tạo tài khoản admin" create_admin

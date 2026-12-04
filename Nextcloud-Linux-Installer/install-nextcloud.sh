@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Trình cài Nextcloud tối giản bằng Snap trên Ubuntu.
+# Trình cài Nextcloud Snap với LOCAL PRIMARY STORAGE và S3 EXTERNAL STORAGE tùy chọn.
+# Dữ liệu chính vẫn nằm trên local; S3 chỉ là mount ngoài qua app files_external.
 # Mặc định: không hỏi, tạo admin ngẫu nhiên, chạy HTTP, cấu hình sau.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
@@ -271,6 +272,7 @@ write_credentials() {
     umask 077
     {
       printf 'Nextcloud  : http://%s\n' "$SERVER_IP"
+      printf 'Storage    : local primary + S3 external (files_external)\n'
       printf 'Admin user : %s\n' "$ADMIN_USER"
       printf 'Admin pass : %s\n' "$ADMIN_PASS"
       printf 'Data dir   : /var/snap/nextcloud/common/nextcloud/data\n'
@@ -475,8 +477,10 @@ print_summary() {
   local code="$1" status item last_entry
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
-  printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
+  printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (S3 EXTERNAL) =========='
   printf 'Trạng thái : %s\n' "$status"
+  printf 'Loại lưu trữ: local primary + S3 external (files_external)\n'
+  printf 'Primary    : local (/var/snap/nextcloud/common/nextcloud/data)\n'
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'Nextcloud  : %s (snap)\n' "${NC_VERSION:-chưa xác định}"
   if [[ -n "$SERVER_IP" ]]; then
@@ -509,9 +513,9 @@ print_summary() {
     if ((EXTERNAL_STORAGE)); then
       printf 'External   : đã bật (files_external)\n'
       if [[ -n "$S3_MOUNT_POINT" ]]; then
-        printf 'S3 mount   : %s\n' "$S3_MOUNT_POINT"
+        printf 'S3 external: %s\n' "$S3_MOUNT_POINT"
       else
-        printf 'S3 mount   : chưa cấu hình (Settings → External storage)\n'
+        printf 'S3 external: chưa cấu hình (Settings → External storage)\n'
       fi
     else
       printf 'External   : chưa bật\n'
@@ -564,6 +568,7 @@ main() {
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
   trap on_exit EXIT
 
+  log "INFO" "Loại cài đặt: LOCAL PRIMARY + S3 EXTERNAL STORAGE (files_external)."
   log "INFO" "Nextcloud Snap trên $(os_name) ($(uname -m))"
   log "INFO" "Log: $LOG_FILE"
   [[ "$(uname -s)" == Linux ]] || die "Script chỉ hỗ trợ Linux."
@@ -573,7 +578,7 @@ main() {
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
   run_step "Cấu hình mặc định" configure_nextcloud
-  run_step "Cấu hình External Storage" configure_external_storage
+  run_step "Cấu hình S3 External Storage" configure_external_storage
   run_step "Xác minh Nextcloud" verify_nextcloud
 }
 
