@@ -500,6 +500,7 @@ prompt_s3_config() {
   printf '\n' >&4
   printf 'Cấu hình S3 Primary Storage\n' >&4
   printf 'Nhấn Enter để dùng giá trị trong ngoặc hoặc mặc định.\n' >&4
+  printf 'Bucket phải riêng và trống, không dùng chung với website/backup.\n' >&4
 
   # 1. Hỏi loại S3 trước.
   if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
@@ -533,7 +534,7 @@ prompt_s3_config() {
       printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
       region="$NEXTCLOUD_S3_REGION"
     else
-      ask_value "Region S3 compatible (có thể để trống; ví dụ hn1/hcm1)" ""
+      ask_value "Region S3 compatible (ví dụ HN, HCM; để trống nếu không rõ)" ""
       region="$PROMPT_VALUE"
     fi
     if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
@@ -735,6 +736,8 @@ build_objectstore_block() {
     "      'use_path_style' => $S3_PATH_STYLE," \
     "      'autocreate' => $S3_AUTOCREATE," \
     "      'verify_bucket_exists' => true," \
+    "      'request_checksum_calculation' => 'when_required'," \
+    "      'response_checksum_validation' => 'when_required'," \
     "    ]," \
     "  ],"
 }
@@ -914,7 +917,7 @@ write_credentials() {
 # Kiểm tra kết nối S3 thật bằng AWS SDK trong Nextcloud Snap.
 test_s3_connection() {
   local php_runner="${NEXTCLOUD_PHP_RUNNER:-/snap/nextcloud/current/bin/run-php}"
-  local script out reason
+  local script out reason loc
 
   if ! as_root test -x "$php_runner"; then
     log "WARN" "Không tìm thấy $php_runner; bỏ qua test kết nối S3."
@@ -970,6 +973,8 @@ $options = [
     'region' => $region,
     'endpoint' => $endpoint,
     'use_path_style_endpoint' => $pathStyle,
+    'request_checksum_calculation' => 'when_required',
+    'response_checksum_validation' => 'when_required',
     'credentials' => ['key' => $key, 'secret' => $secret],
     'signature_provider' => \Aws\or_chain(
         static function ($version, $service, $region) {
@@ -991,6 +996,36 @@ if ($legacyAuth) {
 try {
     $client = new \Aws\S3\S3Client($options);
     $client->headBucket(['Bucket' => $bucket]);
+
+    if (empty($hostname)) {
+        // Amazon S3: để SDK/Nextcloud tự xử lý region.
+    } else {
+        try {
+            $location = (string)($client->getBucketLocation(['Bucket' => $bucket])->get('LocationConstraint') ?? '');
+            // Ceph RGW có thể trả XML bọc ngoài; chuẩn hoá về tên region.
+            $location = trim(strip_tags($location));
+            if (strcasecmp($location, 'EU') === 0) {
+                $location = 'eu-west-1';
+            }
+            if ($location !== '' && strcasecmp($location, $region) !== 0) {
+                echo "REGION_MISMATCH:" . $location . "\n";
+                exit(3);
+            }
+        } catch (\Throwable $e) {
+            // Một số S3-compatible không hỗ trợ GetBucketLocation; bỏ qua kiểm tra.
+        }
+    }
+
+    try {
+        $listed = $client->listObjectsV2(['Bucket' => $bucket, 'MaxKeys' => 1]);
+        if ((int)$listed->get('KeyCount') > 0 || !empty($listed->get('Contents'))) {
+            echo "BUCKET_NOT_EMPTY\n";
+            exit(4);
+        }
+    } catch (\Throwable $e) {
+        // Không có quyền ListBucket: bỏ qua kiểm tra rỗng, vẫn test ghi/xoá bên dưới.
+    }
+
     $testKey = '.nextcloud-install-test-' . bin2hex(random_bytes(8));
     $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => 'ok']);
     $client->deleteObject(['Bucket' => $bucket, 'Key' => $testKey]);
@@ -1018,6 +1053,17 @@ PHP
   fi
 
   rm -f "$script"
+  case "$out" in
+    *BUCKET_NOT_EMPTY*)
+      die "Bucket đang có object. Nextcloud Primary Storage cần bucket riêng và trống; dùng bucket mới hoặc xóa dữ liệu cũ."
+      ;;
+    *REGION_MISMATCH:*)
+      loc="${out#*REGION_MISMATCH:}"
+      loc="${loc%%$'\n'*}"
+      die "Bucket thuộc region '$loc'. Đặt 'region' => '$loc' trong config.php rồi chạy lại."
+      ;;
+  esac
+
   reason="${out//$'\n'/ }"
   reason="${reason:0:500}"
   case "$out" in
@@ -1030,6 +1076,9 @@ PHP
     *Could\ not\ resolve* | *cURL\ error* | *SSL* | *certificate*)
       reason="Không kết nối được endpoint S3. Kiểm tra API endpoint, DNS, port và HTTPS/SSL."
       ;;
+    *PermanentRedirect* | *AuthorizationHeaderMalformed* | *301*)
+      reason="Sai region hoặc endpoint S3. Kiểm tra Region/API endpoint."
+      ;;
   esac
   [[ -n "$reason" ]] || reason="Không nhận được lỗi cụ thể từ AWS SDK."
   die "Test kết nối/quyền ghi S3 thất bại: $reason"
@@ -1037,6 +1086,8 @@ PHP
 
 # Tạo admin khi S3 vừa được ghi hoặc đã có cấu hình thật trong config.php.
 create_admin() {
+  local install_out install_reason
+
   case "$S3_MODE" in
     installed | configured) ;;
     *) return 0 ;;
@@ -1045,8 +1096,12 @@ create_admin() {
   wait_for_occ
   [[ -n "$ADMIN_PASS" ]] || ADMIN_PASS="$(random_pass)"
   log "INFO" "Tạo tài khoản quản trị '$ADMIN_USER' với primary storage S3."
-  as_root nextcloud.manual-install "$ADMIN_USER" "$ADMIN_PASS" ||
-    die "Không tạo được admin; kiểm tra bucket/key/secret/region/hostname và quyền S3."
+  if ! install_out="$(as_root nextcloud.manual-install "$ADMIN_USER" "$ADMIN_PASS" 2>&1)"; then
+    install_reason="${install_out//$'\n'/ }"
+    install_reason="${install_reason:0:1000}"
+    [[ -n "$install_reason" ]] || install_reason="không có output từ manual-install."
+    die "Không tạo được admin: $install_reason"
+  fi
 
   if [[ -z "$SERVER_IP" ]]; then
     SERVER_IP="$(detect_ip)" || die "Không xác định được IP của máy chủ."

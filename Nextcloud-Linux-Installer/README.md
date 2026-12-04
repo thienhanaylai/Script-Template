@@ -38,6 +38,9 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
 > dữ liệu vì sẽ làm file cũ không truy cập được.
 
+> Bucket Primary Storage phải **riêng và trống**. Không dùng bucket đang chứa
+> website, Joomla, WordPress, file backup hoặc dữ liệu của ứng dụng khác.
+
 ### Cách 1 — nhập cấu hình khi cài (mặc định)
 
 ```bash
@@ -89,7 +92,8 @@ Với Long Vân, chọn:
 
 ```text
 API endpoint : https://s3-hn1-api.longvan.vn
-Region       : (để trống hoặc theo tài liệu Long Vân)
+Bucket       : ngogiabao-nextcloud   # bucket mới, riêng và trống
+Region       : HN
 Port         : 443
 HTTPS        : Y
 Path-style   : Y
@@ -409,6 +413,12 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   giữ để sửa và chạy lại.
 - Tài khoản S3 cần quyền `HeadBucket`, `PutObject`, `DeleteObject`; nếu bật
   autocreate thì cần thêm quyền tạo bucket.
+- Primary Storage cần bucket **riêng và trống**. Script kiểm tra bucket có object
+  và dừng nếu bucket đang chứa dữ liệu khác.
+- Region phải khớp location của bucket. Script dùng `GetBucketLocation` và báo
+  region đúng nếu cấu hình đang lệch.
+- Script thêm `request_checksum_calculation` và `response_checksum_validation`
+  bằng `when_required` để tương thích Ceph RGW/Long Vân.
 - Nextcloud Snap cần systemd; script từ chối chạy trong container/WSL không có
   systemd.
 
