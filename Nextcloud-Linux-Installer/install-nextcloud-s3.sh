@@ -380,9 +380,13 @@ ask_secret() {
   while :; do
     printf '%s: ' "$label" >&4
     IFS= read -rs value <&3 || die "Đã hủy nhập cấu hình S3."
-    printf '\n' >&4
-    [[ -n "$value" ]] && break
-    printf 'Giá trị không được để trống.\n' >&4
+    if [[ -z "$value" ]]; then
+      printf '\n' >&4
+      printf 'Giá trị không được để trống.\n' >&4
+      continue
+    fi
+    printf '**\n' >&4
+    break
   done
   PROMPT_VALUE="$value"
 }
@@ -433,7 +437,11 @@ parse_endpoint() {
   else
     ENDPOINT_HOST="$input"
   fi
-  [[ -n "$ENDPOINT_HOST" ]] || die "API endpoint không hợp lệ."
+  [[ "$ENDPOINT_HOST" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 1
+  if [[ -n "$ENDPOINT_PORT" ]]; then
+    ((10#$ENDPOINT_PORT >= 1 && 10#$ENDPOINT_PORT <= 65535)) || return 1
+  fi
+  return 0
 }
 
 # In ví dụ path-style và virtual-hosted style theo endpoint/bucket thực tế.
@@ -519,14 +527,22 @@ prompt_s3_config() {
       [[ -n "$region" ]] || region="eu-west-1"
     fi
   else
-    if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
-      endpoint="${NEXTCLOUD_S3_HOSTNAME}"
-      printf 'API endpoint: %s (từ biến môi trường)\n' "$endpoint" >&4
-    else
-      ask_required "API endpoint (hostname gốc, ví dụ https://s3.example.com:9000)"
-      endpoint="$PROMPT_VALUE"
-    fi
-    parse_endpoint "$endpoint"
+    while :; do
+      if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+        endpoint="${NEXTCLOUD_S3_HOSTNAME}"
+        printf 'API endpoint: %s (từ biến môi trường)\n' "$endpoint" >&4
+      else
+        ask_required "API endpoint (hostname gốc, ví dụ https://s3.example.com:9000)"
+        endpoint="$PROMPT_VALUE"
+      fi
+      if parse_endpoint "$endpoint"; then
+        break
+      fi
+      printf 'API endpoint không hợp lệ. Nhập hostname/IP, có thể kèm port.\n' >&4
+      if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+        die "NEXTCLOUD_S3_HOSTNAME không hợp lệ: $endpoint"
+      fi
+    done
     hostname="$ENDPOINT_HOST"
     default_ssl="$ENDPOINT_SSL"
 
@@ -636,6 +652,9 @@ prompt_s3_config() {
 validate_s3_values() {
   if [[ "$S3_HOSTNAME" == http://* || "$S3_HOSTNAME" == https://* || "$S3_HOSTNAME" == */* ]]; then
     die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
+  fi
+  if [[ -n "$S3_HOSTNAME" && ! "$S3_HOSTNAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    die "NEXTCLOUD_S3_HOSTNAME không hợp lệ: $S3_HOSTNAME."
   fi
   if [[ -n "$S3_PORT" ]]; then
     [[ "$S3_PORT" =~ ^[0-9]+$ ]] || die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
