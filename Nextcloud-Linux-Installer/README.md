@@ -46,12 +46,18 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 
 Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từng phần:
 
-1. Bucket S3.
-2. Access key.
-3. Secret key (không hiển thị khi nhập).
-4. Loại S3: Amazon hoặc MinIO/Ceph/R2/khác.
-5. Region (Amazon) hoặc hostname/endpoint, port, HTTPS, path-style (S3 khác).
-6. Tự tạo bucket nếu chưa có.
+1. **Loại S3 trước**: Amazon S3 hoặc S3 compatible (MinIO/Ceph/R2/khác).
+2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port,
+   path-style.
+3. Bucket S3.
+4. Access key.
+5. Secret key (không hiển thị khi nhập).
+6. Kiểu chữ ký S3: v4 (mặc định) hoặc v2 (legacy).
+7. Tự tạo bucket nếu chưa có.
+
+Với S3 compatible, API endpoint có thể nhập đầy đủ như
+`https://s3.example.com:9000`; script tự tách host, port và HTTPS. Nhập hostname
+gốc, không gồm tên bucket.
 
 Sau khi nhập, script tự:
 
@@ -81,6 +87,7 @@ export NEXTCLOUD_S3_BUCKET='my-bucket'
 export NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID'
 export NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY'
 export NEXTCLOUD_S3_REGION='ap-southeast-1'
+# export NEXTCLOUD_S3_SIGNATURE='v2'   # chỉ khi provider cần chữ ký v2
 
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
 ```
@@ -94,15 +101,18 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 | `NEXTCLOUD_S3_ACCESS_KEY` | — | Access key ID |
 | `NEXTCLOUD_S3_SECRET_KEY` | — | Secret access key |
 | `NEXTCLOUD_S3_REGION` | — | Region Amazon (mặc định backend: `eu-west-1`) |
-| `NEXTCLOUD_S3_HOSTNAME` | — | Endpoint S3 không phải Amazon |
+| `NEXTCLOUD_S3_HOSTNAME` | — | Hostname endpoint S3 compatible (không kèm scheme) |
 | `NEXTCLOUD_S3_PORT` | — | Cổng endpoint |
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
 | `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
+| `NEXTCLOUD_S3_SIGNATURE` | `v4` | Kiểu chữ ký S3: `v4` hoặc `v2` |
 | `NEXTCLOUD_S3_NONINTERACTIVE` | `0` | Đặt `1` để không hỏi tương tác |
 
-Khi hỏi tương tác và chọn S3 khác (MinIO/Ceph/R2), script mặc định bật
-path-style; chọn `n` nếu provider của bạn không cần.
+Khi hỏi tương tác và chọn S3 compatible (MinIO/Ceph/R2), script mặc định bật
+path-style; chọn `n` nếu provider của bạn không cần. Chọn chữ ký `v2` sẽ thêm
+`'legacy_auth' => true` vào `config.php`; chỉ dùng `v2` cho provider cũ không
+hỗ trợ v4.
 
 Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
 

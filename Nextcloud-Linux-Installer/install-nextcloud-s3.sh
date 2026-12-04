@@ -66,6 +66,11 @@ S3_PORT=""
 S3_USE_SSL="true"
 S3_PATH_STYLE="false"
 S3_AUTOCREATE="true"
+S3_SIGNATURE="v4"
+SIGNATURE_VALUE=""
+ENDPOINT_HOST=""
+ENDPOINT_PORT=""
+ENDPOINT_SSL="true"
 CRED_FILE=""
 STEP_START=0
 STEP_TIMES=()
@@ -400,7 +405,7 @@ ask_yes_no() {
 ask_provider() {
   local default="$1" value=""
   while :; do
-    printf 'Loại S3:\n  1) Amazon S3\n  2) MinIO/Ceph/R2/khác\nChọn [%s]: ' "$default" >&4
+    printf 'Loại S3:\n  1) Amazon S3\n  2) S3 compatible storage (MinIO/Ceph/R2/khác)\nChọn [%s]: ' "$default" >&4
     IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
     value="$(trim_spaces "${value:-$default}")"
     case "$value" in
@@ -411,12 +416,55 @@ ask_provider() {
   done
 }
 
+# Tách host/port/scheme từ endpoint người dùng nhập.
+parse_endpoint() {
+  local input="$1"
+  ENDPOINT_SSL="true"
+  ENDPOINT_PORT=""
+  case "$input" in
+    http://* | HTTP://*) ENDPOINT_SSL="false"; input="${input#*://}" ;;
+    https://* | HTTPS://*) ENDPOINT_SSL="true"; input="${input#*://}" ;;
+  esac
+  input="${input%%/*}"
+  input="${input%%\?*}"
+  if [[ "$input" =~ ^([^:]+):([0-9]+)$ ]]; then
+    ENDPOINT_HOST="${BASH_REMATCH[1]}"
+    ENDPOINT_PORT="${BASH_REMATCH[2]}"
+  else
+    ENDPOINT_HOST="$input"
+  fi
+  [[ -n "$ENDPOINT_HOST" ]] || die "API endpoint không hợp lệ."
+}
+
 normalize_bool() {
   case "$1" in
     1 | true | yes | on) BOOL_VALUE="true" ;;
     0 | false | no | off) BOOL_VALUE="false" ;;
     *) die "Giá trị boolean không hợp lệ: $1." ;;
   esac
+}
+
+normalize_signature() {
+  case "${1,,}" in
+    v2 | 2 | s3) SIGNATURE_VALUE="v2" ;;
+    v4 | 4 | latest | "") SIGNATURE_VALUE="v4" ;;
+    *) die "NEXTCLOUD_S3_SIGNATURE chỉ nhận v4 hoặc v2." ;;
+  esac
+}
+
+ask_signature() {
+  local default="$1" default_choice="1" value=""
+  [[ "$default" == "v2" ]] && default_choice="2"
+  while :; do
+    printf 'Kiểu chữ ký S3:\n  1) v4 (mặc định)\n  2) v2 (legacy)\nChọn [%s]: ' "$default_choice" >&4
+    IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+    value="$(trim_spaces "${value:-$default_choice}")"
+    case "${value,,}" in
+      1 | v4 | 4) PROMPT_VALUE="v4"; return 0 ;;
+      2 | v2) PROMPT_VALUE="v2"; return 0 ;;
+      *) printf 'Nhập 1 hoặc 2.\n' >&4 ;;
+    esac
+  done
 }
 
 # Hỏi cấu hình S3 từng phần; chỉ gọi khi có terminal.
@@ -426,12 +474,82 @@ prompt_s3_config() {
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
   local provider region="" hostname="" port="" ssl="true" path_style="false"
   local autocreate="true" default_ssl="true" default_path="true"
-  local default_autocreate="true" default_provider=1
+  local default_autocreate="true" default_provider=1 default_signature="v4"
+  local default_port="443" endpoint=""
 
   printf '\n' >&4
   printf 'Cấu hình S3 Primary Storage\n' >&4
   printf 'Nhấn Enter để dùng giá trị trong ngoặc hoặc mặc định.\n' >&4
 
+  # 1. Hỏi loại S3 trước.
+  if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+    default_provider=2
+  fi
+  ask_provider "$default_provider"
+  provider="$PROMPT_VALUE"
+
+  if [[ "$provider" == "amazon" ]]; then
+    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
+      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
+      region="$NEXTCLOUD_S3_REGION"
+    else
+      ask_value "Region Amazon (Enter = eu-west-1)" "eu-west-1"
+      region="$PROMPT_VALUE"
+      [[ -n "$region" ]] || region="eu-west-1"
+    fi
+  else
+    if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+      endpoint="${NEXTCLOUD_S3_HOSTNAME}"
+      printf 'API endpoint: %s (từ biến môi trường)\n' "$endpoint" >&4
+    else
+      ask_required "API endpoint (hostname gốc, ví dụ https://s3.example.com:9000)"
+      endpoint="$PROMPT_VALUE"
+    fi
+    parse_endpoint "$endpoint"
+    hostname="$ENDPOINT_HOST"
+    default_ssl="$ENDPOINT_SSL"
+
+    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
+      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
+      region="$NEXTCLOUD_S3_REGION"
+    else
+      ask_value "Region (có thể để trống)" ""
+      region="$PROMPT_VALUE"
+    fi
+    if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
+      normalize_bool "$NEXTCLOUD_S3_USE_SSL"
+      ssl="$BOOL_VALUE"
+      printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
+    else
+      ask_yes_no "Dùng HTTPS" "$default_ssl"
+      ssl="$PROMPT_VALUE"
+    fi
+    if [[ -n "${NEXTCLOUD_S3_PORT:-}" ]]; then
+      printf 'Port: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_PORT" >&4
+      port="$NEXTCLOUD_S3_PORT"
+    else
+      if [[ -n "$ENDPOINT_PORT" ]]; then
+        default_port="$ENDPOINT_PORT"
+      elif [[ "$ssl" == "true" ]]; then
+        default_port="443"
+      else
+        default_port="80"
+      fi
+      ask_value "Port" "$default_port"
+      port="$PROMPT_VALUE"
+    fi
+    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
+    default_path="$BOOL_VALUE"
+    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+      path_style="$default_path"
+      printf 'Path-style: %s (từ biến môi trường)\n' "$path_style" >&4
+    else
+      ask_yes_no "Dùng path-style (MinIO/Ceph thường cần)" "$default_path"
+      path_style="$PROMPT_VALUE"
+    fi
+  fi
+
+  # 2. Thông tin bucket và xác thực.
   if [[ -n "$bucket" ]]; then
     printf 'Bucket S3: %s (từ biến môi trường)\n' "$bucket" >&4
   else
@@ -451,63 +569,18 @@ prompt_s3_config() {
     secret="$PROMPT_VALUE"
   fi
 
-  if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
-    default_provider=2
-  fi
-  ask_provider "$default_provider"
-  provider="$PROMPT_VALUE"
-
-  if [[ "$provider" == "amazon" ]]; then
-    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
-      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
-      region="$NEXTCLOUD_S3_REGION"
-    else
-      ask_value "Region Amazon (Enter = eu-west-1)" "eu-west-1"
-      region="$PROMPT_VALUE"
-      [[ -n "$region" ]] || region="eu-west-1"
-    fi
+  # 3. Kiểu chữ ký.
+  normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"
+  default_signature="$SIGNATURE_VALUE"
+  if [[ -n "${NEXTCLOUD_S3_SIGNATURE:-}" ]]; then
+    S3_SIGNATURE="$default_signature"
+    printf 'Kiểu chữ ký S3: %s (từ biến môi trường)\n' "$S3_SIGNATURE" >&4
   else
-    if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
-      printf 'Hostname/endpoint: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_HOSTNAME" >&4
-      hostname="$NEXTCLOUD_S3_HOSTNAME"
-    else
-      ask_required "Hostname/endpoint (ví dụ s3.example.com)"
-      hostname="$PROMPT_VALUE"
-    fi
-    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
-      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
-      region="$NEXTCLOUD_S3_REGION"
-    else
-      ask_value "Region (có thể để trống)" ""
-      region="$PROMPT_VALUE"
-    fi
-    if [[ -n "${NEXTCLOUD_S3_PORT:-}" ]]; then
-      printf 'Port: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_PORT" >&4
-      port="$NEXTCLOUD_S3_PORT"
-    else
-      ask_value "Port" "443"
-      port="$PROMPT_VALUE"
-    fi
-    normalize_bool "${NEXTCLOUD_S3_USE_SSL:-true}"
-    default_ssl="$BOOL_VALUE"
-    if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
-      ssl="$default_ssl"
-      printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
-    else
-      ask_yes_no "Dùng HTTPS" "$default_ssl"
-      ssl="$PROMPT_VALUE"
-    fi
-    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
-    default_path="$BOOL_VALUE"
-    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
-      path_style="$default_path"
-      printf 'Path-style: %s (từ biến môi trường)\n' "$path_style" >&4
-    else
-      ask_yes_no "Dùng path-style (MinIO/Ceph thường cần)" "$default_path"
-      path_style="$PROMPT_VALUE"
-    fi
+    ask_signature "$default_signature"
+    S3_SIGNATURE="$PROMPT_VALUE"
   fi
 
+  # 4. Tự tạo bucket.
   normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
   default_autocreate="$BOOL_VALUE"
   if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]]; then
@@ -546,6 +619,7 @@ validate_s3_values() {
   case "$S3_USE_SSL" in true | false) ;; *) die "S3_USE_SSL không hợp lệ: $S3_USE_SSL." ;; esac
   case "$S3_PATH_STYLE" in true | false) ;; *) die "S3_PATH_STYLE không hợp lệ: $S3_PATH_STYLE." ;; esac
   case "$S3_AUTOCREATE" in true | false) ;; *) die "S3_AUTOCREATE không hợp lệ: $S3_AUTOCREATE." ;; esac
+  case "$S3_SIGNATURE" in v4 | v2) ;; *) die "S3_SIGNATURE không hợp lệ: $S3_SIGNATURE." ;; esac
 }
 
 # Đọc biến môi trường S3; đặt placeholder nếu chưa cấu hình.
@@ -567,6 +641,7 @@ load_s3_config() {
     S3_USE_SSL="true"
     S3_PATH_STYLE="false"
     S3_AUTOCREATE="true"
+    S3_SIGNATURE="v4"
   elif [[ -n "$bucket" && -n "$access" && -n "$secret" ]]; then
     S3_ENV_READY=1
     S3_MODE="installed"
@@ -582,6 +657,8 @@ load_s3_config() {
     S3_PATH_STYLE="$BOOL_VALUE"
     normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
     S3_AUTOCREATE="$BOOL_VALUE"
+    normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"
+    S3_SIGNATURE="$SIGNATURE_VALUE"
   else
     S3_ENV_READY=0
     S3_ENV_PARTIAL=1
@@ -595,6 +672,7 @@ load_s3_config() {
     S3_USE_SSL="true"
     S3_PATH_STYLE="false"
     S3_AUTOCREATE="true"
+    S3_SIGNATURE="v4"
   fi
 
   validate_s3_values
@@ -618,6 +696,9 @@ build_objectstore_block() {
   fi
   if [[ -n "$S3_PORT" ]]; then
     printf "      'port' => %s,\n" "$S3_PORT"
+  fi
+  if [[ "$S3_SIGNATURE" == "v2" ]]; then
+    printf "      'legacy_auth' => true,\n"
   fi
 
   printf '%s\n' \
@@ -878,7 +959,7 @@ print_failure_diagnosis() {
     fi
   done <<'HINTS'
 NoSuchBucket|InvalidBucketName|BucketAlreadyExists=>Kiểm tra tên bucket (chữ thường, không dấu _, 3-63 ký tự) và quyền tạo bucket.
-AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch=>Sai access key/secret hoặc thiếu quyền trên bucket.
+AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch=>Sai access key/secret, thiếu quyền bucket hoặc sai kiểu chữ ký S3 (thử v2/v4).
 Could not resolve host|Name or service not known|endpoint=>Kiểm tra hostname/endpoint S3 và DNS.
 SSL|certificate|TLS=>Kiểm tra use_ssl, cổng và chứng chỉ của endpoint S3.
 too early for operation|not yet seeded=>snapd chưa seed xong; chờ 1-2 phút rồi chạy lại.
