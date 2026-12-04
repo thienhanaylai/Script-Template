@@ -28,8 +28,10 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 4. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
 5. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
 6. Đặt `overwrite.cli.url` theo IP.
-7. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
-8. Xác minh bằng `nextcloud.occ status` và `status.php`.
+7. Bật sẵn **External Storage** (`files_external`).
+8. Tạo mount **S3** nếu có đủ biến môi trường S3.
+9. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
+10. Xác minh bằng `nextcloud.occ status` và `status.php`.
 
 ## Kết quả
 
@@ -40,6 +42,7 @@ Sau khi chạy xong, script in:
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
 - Tổng thời gian và thời gian của từng bước
+- Trạng thái External Storage và mount S3 (nếu có)
 - Lệnh xem lại log cài đặt
 - Bước lỗi, mã thoát và gợi ý khắc phục nếu cài thất bại
 
@@ -68,6 +71,54 @@ sudo nextcloud.enable-https self-signed
 sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com
 sudo nextcloud.occ config:system:set overwrite.cli.url --value=https://cloud.example.com
 ```
+
+### Kết nối S3
+
+Script đã bật sẵn app **External storage** (`files_external`). Có hai cách
+thêm S3:
+
+**Cách 1 — trong giao diện:** Settings → External storage → Add storage →
+Amazon S3 → Access key → điền Bucket, Hostname/Region, Access key, Secret key.
+
+**Cách 2 — tự tạo mount khi cài** bằng biến môi trường:
+
+```bash
+export NEXTCLOUD_S3_BUCKET='my-bucket'
+export NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID'
+export NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY'
+export NEXTCLOUD_S3_MOUNT='/S3'
+
+# Amazon S3: dùng region, không cần hostname
+export NEXTCLOUD_S3_REGION='ap-southeast-1'
+
+# S3 khác (MinIO, R2, Ceph...): dùng hostname, có thể cần path style
+# export NEXTCLOUD_S3_HOSTNAME='s3.example.com'
+# export NEXTCLOUD_S3_PORT='443'
+# export NEXTCLOUD_S3_USE_SSL='true'
+# export NEXTCLOUD_S3_PATH_STYLE='true'
+
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
+```
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NEXTCLOUD_S3_BUCKET` | — | Tên bucket (bắt buộc để tự tạo mount) |
+| `NEXTCLOUD_S3_ACCESS_KEY` | — | Access key ID |
+| `NEXTCLOUD_S3_SECRET_KEY` | — | Secret access key |
+| `NEXTCLOUD_S3_MOUNT` | `/S3` | Điểm mount trong Nextcloud |
+| `NEXTCLOUD_S3_REGION` | — | Region khi dùng Amazon S3 |
+| `NEXTCLOUD_S3_HOSTNAME` | — | Endpoint khi dùng S3 không phải Amazon |
+| `NEXTCLOUD_S3_PORT` | — | Cổng endpoint |
+| `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
+| `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/R2 nếu cần `https://host/bucket` |
+
+Lưu ý:
+
+- Bucket phải theo quy tắc AWS S3 (không dùng dấu `_`).
+- Nếu không đặt biến S3, script vẫn bật app và bạn cấu hình trong giao diện sau.
+- Chạy lại script với biến S3 sẽ tạo mount nếu mount point chưa tồn tại; mount
+  đã có sẽ được giữ nguyên.
 
 ### Cấu hình khác
 
@@ -138,6 +189,8 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 > Với `curl | bash`, phải `export` biến trước khi chạy; đặt trước `curl` sẽ
 > không truyền được sang `bash`. Mật khẩu tự chọn phải có ít nhất 8 ký tự.
 
+Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
+
 ## Lưu ý
 
 - Nextcloud Snap tự động cập nhật theo kênh stable.
@@ -146,6 +199,9 @@ curl -fsSL --proto '=https' --tlsv1.2 \
   `sudo nextcloud.export` và `sudo nextcloud.import` để hỗ trợ.
 - Script có thể chạy lại: nếu Nextcloud đã cài, script giữ nguyên tài khoản và
   chỉ bổ sung trusted domain còn thiếu.
+- App `files_external` được bật sẵn; nếu không dùng, tắt bằng
+  `sudo nextcloud.occ app:disable files_external`.
+- Thông tin S3 chỉ dùng khi tạo mount, không được ghi vào file credentials.
 
 ## Log
 

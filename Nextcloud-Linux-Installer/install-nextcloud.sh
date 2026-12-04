@@ -25,6 +25,8 @@ SERVER_IP=""
 NC_VERSION=""
 NEW_INSTALL=0
 CRED_FILE=""
+EXTERNAL_STORAGE=0
+S3_MOUNT_POINT=""
 STEP_START=0
 STEP_TIMES=()
 
@@ -309,6 +311,89 @@ configure_nextcloud() {
   fi
 }
 
+# Bật app External Storage và tạo sẵn mount S3 nếu đủ biến môi trường.
+# Không cần thông tin S3 vẫn bật app để cấu hình sau trong giao diện.
+configure_external_storage() {
+  local out mounts bucket hostname region port access secret mount use_ssl path_style
+  local -a args
+
+  # files_external bị tắt mặc định; bật để dùng S3/external storage.
+  if ! out="$(as_root nextcloud.occ app:enable files_external 2>&1)"; then
+    grep -qi 'already enabled' <<<"$out" ||
+      die "Không bật được app files_external: $out"
+  fi
+  EXTERNAL_STORAGE=1
+  log "INFO" "Đã bật External Storage (files_external)."
+
+  bucket="${NEXTCLOUD_S3_BUCKET:-}"
+  hostname="${NEXTCLOUD_S3_HOSTNAME:-}"
+  region="${NEXTCLOUD_S3_REGION:-}"
+  port="${NEXTCLOUD_S3_PORT:-}"
+  access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
+  secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
+  mount="${NEXTCLOUD_S3_MOUNT:-/S3}"
+
+  # Không có thông tin S3: chỉ bật app, phần còn lại cấu hình trong UI.
+  if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
+    log "INFO" "Chưa cấu hình S3; thêm tại Settings → External storage."
+    return 0
+  fi
+
+  [[ -n "$bucket" && -n "$access" && -n "$secret" ]] ||
+    die "Cần đủ NEXTCLOUD_S3_BUCKET, NEXTCLOUD_S3_ACCESS_KEY và NEXTCLOUD_S3_SECRET_KEY."
+  [[ "$mount" =~ ^/[A-Za-z0-9._/-]+$ ]] ||
+    die "NEXTCLOUD_S3_MOUNT không hợp lệ: $mount."
+  if [[ -n "$port" && ! "$port" =~ ^[0-9]+$ ]]; then
+    die "NEXTCLOUD_S3_PORT phải là số: $port."
+  fi
+
+  # Chuẩn hóa boolean cho backend amazons3.
+  case "${NEXTCLOUD_S3_USE_SSL:-true}" in
+    1 | true | yes | on) use_ssl=true ;;
+    0 | false | no | off) use_ssl=false ;;
+    *) die "NEXTCLOUD_S3_USE_SSL chỉ nhận true/false." ;;
+  esac
+  case "${NEXTCLOUD_S3_PATH_STYLE:-false}" in
+    1 | true | yes | on) path_style=true ;;
+    0 | false | no | off) path_style=false ;;
+    *) die "NEXTCLOUD_S3_PATH_STYLE chỉ nhận true/false." ;;
+  esac
+
+  mounts="$(as_root nextcloud.occ files_external:list 2>/dev/null || true)"
+  if grep -qF -- "| $mount |" <<<"$mounts"; then
+    log "INFO" "Mount S3 đã tồn tại: $mount (giữ nguyên cấu hình)."
+    S3_MOUNT_POINT="$mount"
+    return 0
+  fi
+
+  args=(files_external:create "$mount" amazons3 builtin::builtin
+    --config "bucket=$bucket"
+    --config "key=$access"
+    --config "secret=$secret"
+    --config "use_ssl=$use_ssl"
+    --config "use_path_style=$path_style")
+  if [[ -n "$hostname" ]]; then
+    args+=(--config "hostname=$hostname")
+  fi
+  if [[ -n "$region" ]]; then
+    args+=(--config "region=$region")
+  fi
+  if [[ -n "$port" ]]; then
+    args+=(--config "port=$port")
+  fi
+
+  if ! out="$(as_root nextcloud.occ "${args[@]}" 2>&1)"; then
+    if grep -qi 'already exist' <<<"$out"; then
+      log "INFO" "Mount S3 đã tồn tại: $mount (giữ nguyên cấu hình)."
+      S3_MOUNT_POINT="$mount"
+      return 0
+    fi
+    die "Không tạo được mount S3 tại $mount: $out"
+  fi
+  S3_MOUNT_POINT="$mount"
+  log "INFO" "Đã tạo mount S3: $mount (bucket: $bucket)."
+}
+
 # ===== 7. Xác minh và đo thời gian =====
 # Xác minh Nextcloud đã cài xong và HTTP nội bộ phản hồi.
 verify_nextcloud() {
@@ -412,6 +497,16 @@ print_summary() {
       printf 'Mật khẩu   : giữ nguyên (đã cấu hình trước đó)\n'
     fi
     printf 'Dữ liệu    : /var/snap/nextcloud/common/nextcloud/data\n'
+    if ((EXTERNAL_STORAGE)); then
+      printf 'External   : đã bật (files_external)\n'
+      if [[ -n "$S3_MOUNT_POINT" ]]; then
+        printf 'S3 mount   : %s\n' "$S3_MOUNT_POINT"
+      else
+        printf 'S3 mount   : chưa cấu hình (Settings → External storage)\n'
+      fi
+    else
+      printf 'External   : chưa bật\n'
+    fi
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     printf '%s\n' '-------------------------------------------------------'
     printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'
@@ -469,6 +564,7 @@ main() {
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
   run_step "Cấu hình mặc định" configure_nextcloud
+  run_step "Cấu hình External Storage" configure_external_storage
   run_step "Xác minh Nextcloud" verify_nextcloud
 }
 
