@@ -380,14 +380,10 @@ ask_secret() {
   local label="$1" value=""
   while :; do
     printf '%s: ' "$label" >&4
-    IFS= read -rs value <&3 || die "Đã hủy nhập cấu hình S3."
-    if [[ -z "$value" ]]; then
-      printf '\n' >&4
-      printf 'Giá trị không được để trống.\n' >&4
-      continue
-    fi
-    printf '**\n' >&4
-    break
+    IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+    printf '\n' >&4
+    [[ -n "$value" ]] && break
+    printf 'Giá trị không được để trống.\n' >&4
   done
   PROMPT_VALUE="$value"
 }
@@ -496,6 +492,16 @@ ask_signature() {
   done
 }
 
+# Tên bucket phải theo chuẩn AWS S3, kể cả với S3-compatible.
+validate_bucket_name() {
+  local name="$1"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || return 1
+  [[ "$name" != *".."* ]] || return 1
+  [[ "$name" != *"_"* ]] || return 1
+  [[ ! "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  return 0
+}
+
 # Hỏi cấu hình S3 từng phần; chỉ gọi khi có terminal.
 prompt_s3_config() {
   local bucket="${NEXTCLOUD_S3_BUCKET:-}"
@@ -581,10 +587,18 @@ prompt_s3_config() {
 
   # 2. Thông tin bucket và xác thực.
   if [[ -n "$bucket" ]]; then
+    validate_bucket_name "$bucket" ||
+      die "Bucket S3 không hợp lệ: $bucket (3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang, không dùng dấu _)."
     printf 'Bucket S3: %s (từ biến môi trường)\n' "$bucket" >&4
   else
-    ask_required "Bucket S3"
-    bucket="$PROMPT_VALUE"
+    while :; do
+      ask_required "Bucket S3"
+      bucket="$PROMPT_VALUE"
+      if validate_bucket_name "$bucket"; then
+        break
+      fi
+      printf 'Bucket không hợp lệ: dùng 3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang; không dùng dấu _.\n' >&4
+    done
   fi
 
   if [[ -n "${NEXTCLOUD_S3_OBJECT_PREFIX:-}" ]]; then
@@ -662,6 +676,9 @@ prompt_s3_config() {
 
 # Kiểm tra các giá trị S3 đã có trong biến toàn cục.
 validate_s3_values() {
+  if ((S3_ENV_READY)) && ! validate_bucket_name "$S3_BUCKET"; then
+    die "Bucket S3 không hợp lệ: $S3_BUCKET (3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang, không dùng dấu _)."
+  fi
   if [[ "$S3_HOSTNAME" == http://* || "$S3_HOSTNAME" == https://* || "$S3_HOSTNAME" == */* ]]; then
     die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
   fi

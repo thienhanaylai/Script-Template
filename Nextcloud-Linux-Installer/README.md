@@ -56,7 +56,7 @@ Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từ
 4. Object prefix: `urn:oid:` cho bucket mới/trống, hoặc prefix riêng như
    `nextcloud/` khi dùng bucket có sẵn.
 5. Access key.
-6. Secret key (không hiển thị khi nhập).
+6. Secret key (hiển thị khi nhập trên terminal, không ghi vào log).
 7. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
 8. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
 9. Tự tạo bucket nếu chưa có.
@@ -103,6 +103,38 @@ Port         : 443
 HTTPS        : Y
 Path-style   : Y
 Signature    : v4 (hoặc v2 nếu S3 Browser/provider đang dùng v2)
+```
+
+### Non-Amazon hosted S3 (theo tài liệu Nextcloud)
+
+Tham khảo:
+<https://docs.nextcloud.com/server/stable/admin_manual/configuration_files/primary_storage.html>
+
+Với S3 không phải Amazon:
+
+- Bắt buộc: `bucket`, `key`, `secret`.
+- Thêm `hostname` là endpoint gốc, **không gồm tên bucket**.
+- `region` có thể bỏ qua.
+- `port` mặc định `443`, `use_ssl` mặc định `true`.
+- Đặt `use_path_style` nếu provider không hỗ trợ `https://bucket.hostname/...`.
+- Tên bucket vẫn phải theo chuẩn AWS: 3-63 ký tự, chữ thường, số, dấu chấm/gạch
+  ngang, không dùng dấu `_`.
+
+Ví dụ:
+
+```php
+'objectstore' => [
+    'class' => '\\OC\\Files\\ObjectStore\\S3',
+    'arguments' => [
+        'bucket' => 'ngogiabao-test',
+        'objectPrefix' => 'nextcloud/',
+        'hostname' => 's3-hn1-api.longvan.vn',
+        'port' => 443,
+        'use_ssl' => true,
+        'use_path_style' => true,
+        // 'region' => 'HN', // tùy chọn với non-Amazon
+    ],
+],
 ```
 
 Sau khi nhập, script ghi `objectstore` vào `config.php`, rồi kiểm tra kết nối
