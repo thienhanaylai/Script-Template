@@ -21,6 +21,7 @@ CONFIG_PHP="/var/snap/nextcloud/current/nextcloud/config/config.php"
 
 # Trạng thái dùng chung cho log, báo cáo và chẩn đoán lỗi.
 LOG_FILE=""
+LOG_LATEST=""
 LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 SERVER_IP=""
@@ -73,6 +74,11 @@ init_logging() {
     printf 'Không tạo được file log: %s\n' "$LOG_FILE" >&2
     exit 1
   }
+
+  # latest.log luôn trỏ tới lần chạy mới nhất để không phải mở lại file cũ.
+  LOG_LATEST="$dir/latest.log"
+  ln -sfn "$(basename "$LOG_FILE")" "$LOG_LATEST" 2>/dev/null || true
+
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
@@ -531,6 +537,9 @@ print_summary() {
   fi
   printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
+  if [[ -e "$LOG_LATEST" ]]; then
+    printf 'Theo dõi   : tail -F %q\n' "$LOG_LATEST"
+  fi
 
   if ((${#STEP_TIMES[@]} > 0)); then
     printf 'Chi tiết   :\n'

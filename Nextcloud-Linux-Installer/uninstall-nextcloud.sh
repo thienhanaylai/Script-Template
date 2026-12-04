@@ -19,6 +19,7 @@ DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
 
 # Trạng thái dùng chung cho log, báo cáo và chẩn đoán lỗi.
 LOG_FILE=""
+LOG_LATEST=""
 LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 STEP_START=0
@@ -58,6 +59,11 @@ init_logging() {
     printf 'Không tạo được file log: %s\n' "$LOG_FILE" >&2
     exit 1
   }
+
+  # latest.log luôn trỏ tới lần chạy mới nhất để không phải mở lại file cũ.
+  LOG_LATEST="$dir/latest.log"
+  ln -sfn "$(basename "$LOG_FILE")" "$LOG_LATEST" 2>/dev/null || true
+
   exec > >(tee -a "$LOG_FILE") 2>&1
 }
 
@@ -178,12 +184,19 @@ confirm_uninstall() {
     die "Không có terminal để xác nhận. Dùng --yes trong CI/headless."
   fi
 
+  log "INFO" "Đang chờ xác nhận: nhập UNINSTALL để gỡ."
   printf '\nCẢNH BÁO: thao tác sẽ gỡ Nextcloud Snap và %s.\n' "$data_message" >&3
   printf 'Nhập UNINSTALL để tiếp tục: ' >&3
   IFS= read -r answer <&3 || true
   exec 3>&-
 
-  [[ "$answer" == "UNINSTALL" ]] || die "Đã hủy gỡ cài đặt."
+  if [[ "$answer" == "UNINSTALL" ]]; then
+    log "INFO" "Đã xác nhận gỡ cài đặt."
+    return 0
+  fi
+
+  log "WARN" "Không nhận được UNINSTALL; hủy thao tác."
+  die "Đã hủy gỡ cài đặt. Phải nhập chính xác UNINSTALL (chữ hoa) hoặc dùng --yes."
 }
 
 # In kế hoạch thao tác để người dùng biết chính xác sẽ làm gì.
@@ -356,6 +369,9 @@ print_summary() {
   printf 'Dữ liệu    : %s\n' "$data_state"
   printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
+  if [[ -e "$LOG_LATEST" ]]; then
+    printf 'Theo dõi   : tail -F %q\n' "$LOG_LATEST"
+  fi
 
   if ((${#STEP_TIMES[@]} > 0)); then
     printf 'Chi tiết   :\n'

@@ -269,6 +269,18 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`
 - Gỡ cài đặt, root: `/var/log/nextcloud-uninstaller/`
 
+Mỗi lần chạy tạo một file log mới. Mỗi thư mục cũng có `latest.log` trỏ tới
+lần chạy gần nhất, nên dùng `tail -F` để luôn thấy log mới thay vì mở lại file
+cũ:
+
+```bash
+# User thường
+tail -F ~/.local/state/nextcloud-uninstaller/latest.log
+
+# Root
+sudo tail -F /var/log/nextcloud-uninstaller/latest.log
+```
+
 Khi lỗi, script in bước thất bại, mã thoát, đường dẫn log và gợi ý khắc phục
 cho các lỗi thường gặp (snapd chưa seed, cổng 80 bận, hết dung lượng, DNS,
 thiếu RAM).
