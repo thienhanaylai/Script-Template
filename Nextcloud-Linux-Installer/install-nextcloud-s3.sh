@@ -962,6 +962,7 @@ if (!$bucket || !$key || !$secret) {
     exit(2);
 }
 
+$regionProvided = trim((string)$region) !== '';
 $region = $region ?: 'eu-west-1';
 $scheme = $useSsl ? 'https' : 'http';
 $port = $port ?: ($useSsl ? 443 : 80);
@@ -1002,6 +1003,8 @@ try {
 
     if (empty($hostname)) {
         // Amazon S3: để SDK/Nextcloud tự xử lý region.
+    } elseif (!$regionProvided) {
+        echo "REGION_SKIPPED\n";
     } else {
         try {
             $location = (string)($client->getBucketLocation(['Bucket' => $bucket])->get('LocationConstraint') ?? '');
@@ -1071,6 +1074,9 @@ PHP
     if [[ "$out" == *AUTOCREATE_OK* ]]; then
       log "WARN" "Bucket chưa tồn tại; Nextcloud sẽ tạo bucket khi cài đặt."
     else
+      if [[ "$out" == *REGION_SKIPPED* ]]; then
+        log "INFO" "Region để trống; đã bỏ qua kiểm tra region."
+      fi
       log "INFO" "Test kết nối và quyền ghi S3 thành công."
     fi
     return 0

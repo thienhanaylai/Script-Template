@@ -94,7 +94,7 @@ Với Long Vân, chọn:
 ```text
 API endpoint : https://s3-hn1-api.longvan.vn
 Bucket       : ngogiabao-nextcloud   # bucket mới, riêng và trống
-Region       : HN
+Region       : HN (hoặc để trống)
 Port         : 443
 HTTPS        : Y
 Path-style   : Y
@@ -416,8 +416,8 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   autocreate thì cần thêm quyền tạo bucket.
 - Primary Storage cần bucket **riêng và trống**. Script kiểm tra bucket có object
   và dừng nếu bucket đang chứa dữ liệu khác.
-- Region phải khớp location của bucket. Script dùng `GetBucketLocation` và báo
-  region đúng nếu cấu hình đang lệch.
+- Region có thể để trống; khi đó Nextcloud dùng mặc định `eu-west-1`. Nếu bạn
+  nhập region, script dùng `GetBucketLocation` để kiểm tra và báo nếu lệch.
 - Script thêm `request_checksum_calculation` và `response_checksum_validation`
   bằng `when_required` để tương thích Ceph RGW/Long Vân.
 - Nextcloud Snap cần systemd; script từ chối chạy trong container/WSL không có
