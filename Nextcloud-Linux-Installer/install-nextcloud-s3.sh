@@ -54,6 +54,9 @@ NC_VERSION=""
 # pending = còn giá trị CHANGE_ME, chờ người dùng sửa config.php.
 S3_MODE=""
 S3_ENV_READY=0
+S3_ENV_PARTIAL=0
+PROMPT_VALUE=""
+BOOL_VALUE=""
 S3_BUCKET=""
 S3_KEY=""
 S3_SECRET=""
@@ -321,34 +324,213 @@ wait_for_occ() {
   fi
 }
 
-# Đọc biến môi trường S3; đặt placeholder nếu chưa cấu hình.
-load_s3_config() {
+# Mở /dev/tty để hỏi cấu hình khi chạy qua curl | bash.
+open_prompt_fd() {
+  case "${NEXTCLOUD_S3_NONINTERACTIVE:-0}" in
+    1 | true | yes | on) return 1 ;;
+  esac
+  { exec 3</dev/tty; } 2>/dev/null || return 1
+  { exec 4>/dev/tty; } 2>/dev/null || {
+    exec 3<&- 2>/dev/null || true
+    return 1
+  }
+  return 0
+}
+
+close_prompt_fd() {
+  exec 3<&- 2>/dev/null || true
+  exec 4>&- 2>/dev/null || true
+}
+
+trim_spaces() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
+
+ask_value() {
+  local label="$1" default="${2:-}" value=""
+  if [[ -n "$default" ]]; then
+    printf '%s [%s]: ' "$label" "$default" >&4
+  else
+    printf '%s: ' "$label" >&4
+  fi
+  IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+  value="$(trim_spaces "$value")"
+  PROMPT_VALUE="${value:-$default}"
+}
+
+ask_required() {
+  local label="$1" default="${2:-}"
+  while :; do
+    ask_value "$label" "$default"
+    [[ -n "$PROMPT_VALUE" ]] && return 0
+    printf 'Giá trị không được để trống.\n' >&4
+  done
+}
+
+ask_secret() {
+  local label="$1" value=""
+  while :; do
+    printf '%s: ' "$label" >&4
+    IFS= read -rs value <&3 || die "Đã hủy nhập cấu hình S3."
+    printf '\n' >&4
+    [[ -n "$value" ]] && break
+    printf 'Giá trị không được để trống.\n' >&4
+  done
+  PROMPT_VALUE="$value"
+}
+
+ask_yes_no() {
+  local label="$1" default="$2" hint="y/N" value=""
+  [[ "$default" == "true" ]] && hint="Y/n"
+  while :; do
+    printf '%s [%s]: ' "$label" "$hint" >&4
+    IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+    value="$(trim_spaces "${value:-$default}")"
+    case "${value,,}" in
+      y | yes | true | 1) PROMPT_VALUE="true"; return 0 ;;
+      n | no | false | 0) PROMPT_VALUE="false"; return 0 ;;
+      *) printf 'Nhập y hoặc n.\n' >&4 ;;
+    esac
+  done
+}
+
+ask_provider() {
+  local default="$1" value=""
+  while :; do
+    printf 'Loại S3:\n  1) Amazon S3\n  2) MinIO/Ceph/R2/khác\nChọn [%s]: ' "$default" >&4
+    IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+    value="$(trim_spaces "${value:-$default}")"
+    case "$value" in
+      1 | amazon | aws) PROMPT_VALUE="amazon"; return 0 ;;
+      2 | custom | other) PROMPT_VALUE="custom"; return 0 ;;
+      *) printf 'Nhập 1 hoặc 2.\n' >&4 ;;
+    esac
+  done
+}
+
+normalize_bool() {
+  case "$1" in
+    1 | true | yes | on) BOOL_VALUE="true" ;;
+    0 | false | no | off) BOOL_VALUE="false" ;;
+    *) die "Giá trị boolean không hợp lệ: $1." ;;
+  esac
+}
+
+# Hỏi cấu hình S3 từng phần; chỉ gọi khi có terminal.
+prompt_s3_config() {
   local bucket="${NEXTCLOUD_S3_BUCKET:-}"
   local access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
+  local provider region="" hostname="" port="" ssl="true" path_style="false"
+  local autocreate="true" default_ssl="true" default_path="true"
+  local default_autocreate="true" default_provider=1
 
-  if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
-    S3_ENV_READY=0
-    S3_MODE="pending"
-    S3_BUCKET="CHANGE_ME_BUCKET"
-    S3_KEY="CHANGE_ME_ACCESS_KEY"
-    S3_SECRET="CHANGE_ME_SECRET_KEY"
-    S3_HOSTNAME=""
-    S3_REGION="CHANGE_ME_REGION"
-    S3_PORT=""
+  printf '\n' >&4
+  printf 'Cấu hình S3 Primary Storage\n' >&4
+  printf 'Nhấn Enter để dùng giá trị trong ngoặc hoặc mặc định.\n' >&4
+
+  if [[ -n "$bucket" ]]; then
+    printf 'Bucket S3: %s (từ biến môi trường)\n' "$bucket" >&4
   else
-    [[ -n "$bucket" && -n "$access" && -n "$secret" ]] ||
-      die "Cần đủ NEXTCLOUD_S3_BUCKET, NEXTCLOUD_S3_ACCESS_KEY và NEXTCLOUD_S3_SECRET_KEY."
-    S3_ENV_READY=1
-    S3_MODE="installed"
-    S3_BUCKET="$bucket"
-    S3_KEY="$access"
-    S3_SECRET="$secret"
-    S3_HOSTNAME="${NEXTCLOUD_S3_HOSTNAME:-}"
-    S3_REGION="${NEXTCLOUD_S3_REGION:-}"
-    S3_PORT="${NEXTCLOUD_S3_PORT:-}"
+    ask_required "Bucket S3"
+    bucket="$PROMPT_VALUE"
+  fi
+  if [[ -n "$access" ]]; then
+    printf 'Access key: %s (từ biến môi trường)\n' "$access" >&4
+  else
+    ask_required "Access key"
+    access="$PROMPT_VALUE"
+  fi
+  if [[ -n "$secret" ]]; then
+    printf 'Secret key: ****** (từ biến môi trường)\n' >&4
+  else
+    ask_secret "Secret key"
+    secret="$PROMPT_VALUE"
   fi
 
+  if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+    default_provider=2
+  fi
+  ask_provider "$default_provider"
+  provider="$PROMPT_VALUE"
+
+  if [[ "$provider" == "amazon" ]]; then
+    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
+      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
+      region="$NEXTCLOUD_S3_REGION"
+    else
+      ask_value "Region Amazon (Enter = eu-west-1)" "eu-west-1"
+      region="$PROMPT_VALUE"
+      [[ -n "$region" ]] || region="eu-west-1"
+    fi
+  else
+    if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
+      printf 'Hostname/endpoint: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_HOSTNAME" >&4
+      hostname="$NEXTCLOUD_S3_HOSTNAME"
+    else
+      ask_required "Hostname/endpoint (ví dụ s3.example.com)"
+      hostname="$PROMPT_VALUE"
+    fi
+    if [[ -n "${NEXTCLOUD_S3_REGION:-}" ]]; then
+      printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
+      region="$NEXTCLOUD_S3_REGION"
+    else
+      ask_value "Region (có thể để trống)" ""
+      region="$PROMPT_VALUE"
+    fi
+    if [[ -n "${NEXTCLOUD_S3_PORT:-}" ]]; then
+      printf 'Port: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_PORT" >&4
+      port="$NEXTCLOUD_S3_PORT"
+    else
+      ask_value "Port" "443"
+      port="$PROMPT_VALUE"
+    fi
+    normalize_bool "${NEXTCLOUD_S3_USE_SSL:-true}"
+    default_ssl="$BOOL_VALUE"
+    if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
+      ssl="$default_ssl"
+      printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
+    else
+      ask_yes_no "Dùng HTTPS" "$default_ssl"
+      ssl="$PROMPT_VALUE"
+    fi
+    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
+    default_path="$BOOL_VALUE"
+    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+      path_style="$default_path"
+      printf 'Path-style: %s (từ biến môi trường)\n' "$path_style" >&4
+    else
+      ask_yes_no "Dùng path-style (MinIO/Ceph thường cần)" "$default_path"
+      path_style="$PROMPT_VALUE"
+    fi
+  fi
+
+  normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
+  default_autocreate="$BOOL_VALUE"
+  if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]]; then
+    autocreate="$default_autocreate"
+    printf 'Tự tạo bucket: %s (từ biến môi trường)\n' "$autocreate" >&4
+  else
+    ask_yes_no "Tự tạo bucket nếu chưa có" "$default_autocreate"
+    autocreate="$PROMPT_VALUE"
+  fi
+
+  S3_BUCKET="$bucket"
+  S3_KEY="$access"
+  S3_SECRET="$secret"
+  S3_HOSTNAME="$hostname"
+  S3_REGION="$region"
+  S3_PORT="$port"
+  S3_USE_SSL="$ssl"
+  S3_PATH_STYLE="$path_style"
+  S3_AUTOCREATE="$autocreate"
+}
+
+# Kiểm tra các giá trị S3 đã có trong biến toàn cục.
+validate_s3_values() {
   if [[ "$S3_HOSTNAME" == http://* || "$S3_HOSTNAME" == https://* || "$S3_HOSTNAME" == */* ]]; then
     die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
   fi
@@ -361,23 +543,61 @@ load_s3_config() {
     log "WARN" "Không có hostname/region S3; backend dùng region mặc định eu-west-1."
   fi
 
-  if ((S3_ENV_READY)); then
-    case "${NEXTCLOUD_S3_USE_SSL:-true}" in
-      1 | true | yes | on) S3_USE_SSL=true ;;
-      0 | false | no | off) S3_USE_SSL=false ;;
-      *) die "NEXTCLOUD_S3_USE_SSL chỉ nhận true/false." ;;
-    esac
-    case "${NEXTCLOUD_S3_PATH_STYLE:-false}" in
-      1 | true | yes | on) S3_PATH_STYLE=true ;;
-      0 | false | no | off) S3_PATH_STYLE=false ;;
-      *) die "NEXTCLOUD_S3_PATH_STYLE chỉ nhận true/false." ;;
-    esac
-    case "${NEXTCLOUD_S3_AUTOCREATE:-true}" in
-      1 | true | yes | on) S3_AUTOCREATE=true ;;
-      0 | false | no | off) S3_AUTOCREATE=false ;;
-      *) die "NEXTCLOUD_S3_AUTOCREATE chỉ nhận true/false." ;;
-    esac
+  case "$S3_USE_SSL" in true | false) ;; *) die "S3_USE_SSL không hợp lệ: $S3_USE_SSL." ;; esac
+  case "$S3_PATH_STYLE" in true | false) ;; *) die "S3_PATH_STYLE không hợp lệ: $S3_PATH_STYLE." ;; esac
+  case "$S3_AUTOCREATE" in true | false) ;; *) die "S3_AUTOCREATE không hợp lệ: $S3_AUTOCREATE." ;; esac
+}
+
+# Đọc biến môi trường S3; đặt placeholder nếu chưa cấu hình.
+load_s3_config() {
+  local bucket="${NEXTCLOUD_S3_BUCKET:-}"
+  local access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
+  local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
+  S3_ENV_PARTIAL=0
+
+  if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
+    S3_ENV_READY=0
+    S3_MODE="pending"
+    S3_BUCKET="CHANGE_ME_BUCKET"
+    S3_KEY="CHANGE_ME_ACCESS_KEY"
+    S3_SECRET="CHANGE_ME_SECRET_KEY"
+    S3_HOSTNAME=""
+    S3_REGION="CHANGE_ME_REGION"
+    S3_PORT=""
+    S3_USE_SSL="true"
+    S3_PATH_STYLE="false"
+    S3_AUTOCREATE="true"
+  elif [[ -n "$bucket" && -n "$access" && -n "$secret" ]]; then
+    S3_ENV_READY=1
+    S3_MODE="installed"
+    S3_BUCKET="$bucket"
+    S3_KEY="$access"
+    S3_SECRET="$secret"
+    S3_HOSTNAME="${NEXTCLOUD_S3_HOSTNAME:-}"
+    S3_REGION="${NEXTCLOUD_S3_REGION:-}"
+    S3_PORT="${NEXTCLOUD_S3_PORT:-}"
+    normalize_bool "${NEXTCLOUD_S3_USE_SSL:-true}"
+    S3_USE_SSL="$BOOL_VALUE"
+    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-false}"
+    S3_PATH_STYLE="$BOOL_VALUE"
+    normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
+    S3_AUTOCREATE="$BOOL_VALUE"
+  else
+    S3_ENV_READY=0
+    S3_ENV_PARTIAL=1
+    S3_MODE="pending"
+    S3_BUCKET="CHANGE_ME_BUCKET"
+    S3_KEY="CHANGE_ME_ACCESS_KEY"
+    S3_SECRET="CHANGE_ME_SECRET_KEY"
+    S3_HOSTNAME=""
+    S3_REGION="CHANGE_ME_REGION"
+    S3_PORT=""
+    S3_USE_SSL="true"
+    S3_PATH_STYLE="false"
+    S3_AUTOCREATE="true"
   fi
+
+  validate_s3_values
 }
 
 # Tạo khối 'objectstore' => [...] cho config.php.
@@ -500,10 +720,22 @@ prepare_primary_storage() {
       log "INFO" "Phát hiện objectstore đã cấu hình; bỏ qua bước ghi."
     fi
   else
-    write_objectstore "$(build_objectstore_block)"
     if ((S3_ENV_READY)); then
+      write_objectstore "$(build_objectstore_block)"
       S3_MODE="installed"
+    elif open_prompt_fd; then
+      log "INFO" "Chưa có đủ thông tin S3; hỏi cấu hình từng phần."
+      prompt_s3_config
+      close_prompt_fd
+      S3_ENV_READY=1
+      validate_s3_values
+      log "INFO" "Đã nhập cấu hình S3 cho bucket: $S3_BUCKET."
+      write_objectstore "$(build_objectstore_block)"
+      S3_MODE="installed"
+    elif ((S3_ENV_PARTIAL)); then
+      die "Chỉ đặt một phần biến S3. Đặt đủ NEXTCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY hoặc chạy trong terminal để nhập từng phần."
     else
+      write_objectstore "$(build_objectstore_block)"
       S3_MODE="pending"
       placeholder_written=1
     fi

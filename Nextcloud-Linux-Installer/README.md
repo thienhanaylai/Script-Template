@@ -38,55 +38,43 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
 > dữ liệu vì sẽ làm file cũ không truy cập được.
 
-### Cách 1 — cấu hình S3 sau
+### Cách 1 — nhập cấu hình khi cài (mặc định)
 
 ```bash
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
 ```
 
-Lần đầu, script cài snap và ghi `objectstore` mẫu vào:
+Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từng phần:
 
-```text
-/var/snap/nextcloud/current/nextcloud/config/config.php
-```
+1. Bucket S3.
+2. Access key.
+3. Secret key (không hiển thị khi nhập).
+4. Loại S3: Amazon hoặc MinIO/Ceph/R2/khác.
+5. Region (Amazon) hoặc hostname/endpoint, port, HTTPS, path-style (S3 khác).
+6. Tự tạo bucket nếu chưa có.
 
-với các giá trị `CHANGE_ME_BUCKET`, `CHANGE_ME_ACCESS_KEY`,
-`CHANGE_ME_SECRET_KEY`, `CHANGE_ME_REGION`, rồi dừng **trước** bước tạo admin.
+Sau khi nhập, script tự:
 
-Sau đó sửa file cấu hình:
-
-```bash
-sudo nano /var/snap/nextcloud/current/nextcloud/config/config.php
-# thay bucket/key/secret/region (và thêm hostname/port nếu không dùng Amazon)
-```
-
-Rồi chạy lại cùng lệnh cài:
-
-```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
-```
-
-Lần chạy lại, script nhận ra `objectstore` đã có cấu hình thật và tự:
-
+- ghi `objectstore` vào `config.php`;
 - tạo admin với mật khẩu ngẫu nhiên;
 - thêm `localhost` và IP máy chủ vào `trusted_domains`;
 - đặt `overwrite.cli.url`;
 - lưu thông tin vào `~/nextcloud-credentials.txt` (quyền `600`);
 - in admin và mật khẩu trong phần kết quả.
 
-Không cần tự chạy `nextcloud.manual-install` hay
-`config:system:set trusted_domains` nữa. Muốn tự chọn mật khẩu, export trước
-khi chạy lại:
+Có thể đặt trước một phần biến để bỏ qua câu hỏi tương ứng:
 
 ```bash
-export NEXTCLOUD_ADMIN_PASS='MatKhauManh'
+export NEXTCLOUD_S3_BUCKET='my-bucket'
+export NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID'
+# script vẫn hỏi secret key và các phần còn lại
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
 ```
 
-Nếu `config.php` vẫn còn `CHANGE_ME`, script dừng ở trạng thái chờ cấu hình và
-không tạo admin.
+> Cần chạy trong terminal thật. Nếu chạy qua CI/SSH không có TTY, dùng Cách 2
+> hoặc Cách 3.
 
-### Cách 2 — cài hoàn chỉnh ngay
+### Cách 2 — cài hoàn toàn tự động bằng biến môi trường
 
 ```bash
 export NEXTCLOUD_S3_BUCKET='my-bucket'
@@ -111,8 +99,46 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
 | `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
+| `NEXTCLOUD_S3_NONINTERACTIVE` | `0` | Đặt `1` để không hỏi tương tác |
+
+Khi hỏi tương tác và chọn S3 khác (MinIO/Ceph/R2), script mặc định bật
+path-style; chọn `n` nếu provider của bạn không cần.
 
 Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
+
+### Cách 3 — cấu hình sau (không tương tác)
+
+Dùng khi không có terminal hoặc muốn tự sửa `config.php`:
+
+```bash
+export NEXTCLOUD_S3_NONINTERACTIVE=1
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+Script ghi `objectstore` mẫu với `CHANGE_ME_BUCKET`, `CHANGE_ME_ACCESS_KEY`,
+`CHANGE_ME_SECRET_KEY`, `CHANGE_ME_REGION` rồi dừng **trước** bước tạo admin.
+
+Sửa file cấu hình:
+
+```bash
+sudo nano /var/snap/nextcloud/current/nextcloud/config/config.php
+# thay bucket/key/secret/region (và thêm hostname/port nếu không dùng Amazon)
+```
+
+Rồi chạy lại cùng lệnh cài. Script nhận ra `objectstore` đã có cấu hình thật và
+tự tạo admin với mật khẩu ngẫu nhiên, thêm `trusted_domains`, lưu credentials
+và in mật khẩu. Không cần tự chạy `nextcloud.manual-install` hay
+`config:system:set trusted_domains`.
+
+Muốn tự chọn mật khẩu, export trước khi chạy lại:
+
+```bash
+export NEXTCLOUD_ADMIN_PASS='MatKhauManh'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+Nếu `config.php` vẫn còn `CHANGE_ME`, script dừng ở trạng thái chờ cấu hình và
+không tạo admin.
 
 ## Script `install-nextcloud.sh` làm gì (S3 External)
 
