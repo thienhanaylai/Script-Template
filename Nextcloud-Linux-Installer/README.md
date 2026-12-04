@@ -88,11 +88,41 @@ trong giao diện quản trị sau khi đăng nhập. Cảnh báo cấu hình n�
 
 ### Gỡ cài đặt
 
+Dùng script (khuyến nghị):
+
 ```bash
-sudo snap remove nextcloud --purge
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh | bash
 ```
 
-> `--purge` xóa cả dữ liệu. Bỏ `--purge` nếu muốn giữ dữ liệu.
+Mặc định script sẽ gỡ snap, **xóa dữ liệu** và file thông tin đăng nhập; nhập
+`UNINSTALL` để xác nhận.
+
+```bash
+# Giữ dữ liệu và file thông tin đăng nhập, chỉ gỡ snap
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --keep-data
+
+# Không hỏi xác nhận
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --yes
+
+# Chỉ xem kế hoạch, không thay đổi hệ thống
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --dry-run
+```
+
+Hoặc gỡ trực tiếp bằng Snap:
+
+```bash
+sudo snap remove nextcloud --purge   # xóa cả dữ liệu
+sudo snap remove nextcloud           # giữ dữ liệu
+```
+
+> Nếu cần sao lưu trước khi xóa, chạy `sudo nextcloud.export` khi Nextcloud còn
+> hoạt động.
 
 ## Tùy chọn qua biến môi trường
 
@@ -119,8 +149,10 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 
 ## Log
 
-- User thường: `~/.local/state/nextcloud-installer/`
-- Root: `/var/log/nextcloud-installer/`
+- Cài đặt, user thường: `~/.local/state/nextcloud-installer/`
+- Cài đặt, root: `/var/log/nextcloud-installer/`
+- Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`
+- Gỡ cài đặt, root: `/var/log/nextcloud-uninstaller/`
 
 Khi lỗi, script in bước thất bại, mã thoát, đường dẫn log và gợi ý khắc phục
 cho các lỗi thường gặp (snapd chưa seed, cổng 80 bận, hết dung lượng, DNS,
