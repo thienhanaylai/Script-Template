@@ -96,9 +96,13 @@ Path-style   : Y
 Signature    : v4
 ```
 
-Sau khi nhập, script tự:
+Sau khi nhập, script ghi `objectstore` vào `config.php`, rồi kiểm tra kết nối
+S3 thật bằng AWS SDK có sẵn trong Nextcloud Snap: `HeadBucket` và ghi/xoá một
+object test nhỏ. Nếu sai endpoint, key, bucket, quyền ghi hoặc chữ ký, script
+dừng và không tạo admin.
 
-- ghi `objectstore` vào `config.php`;
+Sau đó script tự:
+
 - tạo admin với mật khẩu ngẫu nhiên;
 - thêm `localhost` và IP máy chủ vào `trusted_domains`;
 - đặt `overwrite.cli.url`;
@@ -400,6 +404,11 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Với S3 primary, script sao lưu `config.php` thành
   `config.php.bak.<timestamp>` trước khi thêm `objectstore`, và đọc/ghi file
   qua `sudo` nên vẫn chạy được bằng user thường.
+- S3 primary được test kết nối và quyền ghi (`HeadBucket`, `PutObject`,
+  `DeleteObject`) trước khi tạo admin. Nếu test thất bại, `config.php` vẫn được
+  giữ để sửa và chạy lại.
+- Tài khoản S3 cần quyền `HeadBucket`, `PutObject`, `DeleteObject`; nếu bật
+  autocreate thì cần thêm quyền tạo bucket.
 - Nextcloud Snap cần systemd; script từ chối chạy trong container/WSL không có
   systemd.
 

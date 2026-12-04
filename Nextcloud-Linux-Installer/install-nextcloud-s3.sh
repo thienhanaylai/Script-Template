@@ -911,6 +911,130 @@ write_credentials() {
   CRED_FILE="$file"
 }
 
+# Kiểm tra kết nối S3 thật bằng AWS SDK trong Nextcloud Snap.
+test_s3_connection() {
+  local php_runner="${NEXTCLOUD_PHP_RUNNER:-/snap/nextcloud/current/bin/run-php}"
+  local script out reason
+
+  if ! as_root test -x "$php_runner"; then
+    log "WARN" "Không tìm thấy $php_runner; bỏ qua test kết nối S3."
+    return 0
+  fi
+
+  script="$(mktemp /tmp/nextcloud-s3-test.XXXXXX.php)"
+  chmod 644 "$script"
+  cat >"$script" <<'PHP'
+<?php
+$configFile = getenv('NC_CONFIG_PHP');
+$params = [];
+if ($configFile && is_file($configFile)) {
+    include $configFile;
+    if (isset($CONFIG['objectstore']['arguments']) && is_array($CONFIG['objectstore']['arguments'])) {
+        $params = $CONFIG['objectstore']['arguments'];
+    }
+}
+
+$bucket = $params['bucket'] ?? getenv('NC_S3_BUCKET');
+$key = $params['key'] ?? getenv('NC_S3_KEY');
+$secret = $params['secret'] ?? getenv('NC_S3_SECRET');
+$hostname = $params['hostname'] ?? getenv('NC_S3_HOSTNAME');
+$region = $params['region'] ?? getenv('NC_S3_REGION');
+$port = $params['port'] ?? getenv('NC_S3_PORT');
+$autocreate = array_key_exists('autocreate', $params)
+    ? (bool)$params['autocreate']
+    : filter_var(getenv('NC_S3_AUTOCREATE') ?: 'true', FILTER_VALIDATE_BOOLEAN);
+$useSsl = array_key_exists('use_ssl', $params)
+    ? (bool)$params['use_ssl']
+    : filter_var(getenv('NC_S3_USE_SSL') ?: 'true', FILTER_VALIDATE_BOOLEAN);
+$pathStyle = array_key_exists('use_path_style', $params)
+    ? (bool)$params['use_path_style']
+    : filter_var(getenv('NC_S3_PATH_STYLE') ?: 'false', FILTER_VALIDATE_BOOLEAN);
+$legacyAuth = !empty($params['legacy_auth']) || getenv('NC_S3_SIGNATURE') === 'v2';
+
+if (!$bucket || !$key || !$secret) {
+    fwrite(STDERR, "Thiếu bucket/key/secret trong config.php.\n");
+    exit(2);
+}
+
+$region = $region ?: 'eu-west-1';
+$scheme = $useSsl ? 'https' : 'http';
+$port = $port ?: ($useSsl ? 443 : 80);
+$endpoint = $hostname
+    ? sprintf('%s://%s:%d', $scheme, $hostname, (int)$port)
+    : sprintf('%s://s3.%s.amazonaws.com', $scheme, $region);
+
+require '/snap/nextcloud/current/htdocs/3rdparty/autoload.php';
+
+$options = [
+    'version' => 'latest',
+    'region' => $region,
+    'endpoint' => $endpoint,
+    'use_path_style_endpoint' => $pathStyle,
+    'credentials' => ['key' => $key, 'secret' => $secret],
+    'signature_provider' => \Aws\or_chain(
+        static function ($version, $service, $region) {
+            switch ($version) {
+                case 'v2':
+                case 's3':
+                    return new \Aws\S3\S3Signature();
+                default:
+                    return null;
+            }
+        },
+        \Aws\ClientResolver::_default_signature_provider()
+    ),
+];
+if ($legacyAuth) {
+    $options['signature_version'] = 'v2';
+}
+
+try {
+    $client = new \Aws\S3\S3Client($options);
+    $client->headBucket(['Bucket' => $bucket]);
+    $testKey = '.nextcloud-install-test-' . bin2hex(random_bytes(8));
+    $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => 'ok']);
+    $client->deleteObject(['Bucket' => $bucket, 'Key' => $testKey]);
+    echo "OK\n";
+} catch (\Throwable $e) {
+    $code = method_exists($e, 'getAwsErrorCode') ? (string)$e->getAwsErrorCode() : '';
+    if ($code === 'NoSuchBucket' && $autocreate) {
+        echo "AUTOCREATE_OK\n";
+        exit(0);
+    }
+    fwrite(STDERR, $e->getMessage() . "\n");
+    exit(1);
+}
+PHP
+
+  log "INFO" "Đang kiểm tra kết nối và quyền ghi S3 bằng AWS SDK..."
+  if out="$(as_root env NC_CONFIG_PHP="$CONFIG_PHP" "$php_runner" "$script" 2>&1)"; then
+    rm -f "$script"
+    if [[ "$out" == *AUTOCREATE_OK* ]]; then
+      log "WARN" "Bucket chưa tồn tại; Nextcloud sẽ tạo bucket khi cài đặt."
+    else
+      log "INFO" "Test kết nối và quyền ghi S3 thành công."
+    fi
+    return 0
+  fi
+
+  rm -f "$script"
+  reason="${out//$'\n'/ }"
+  reason="${reason:0:500}"
+  case "$out" in
+    *NoSuchBucket*)
+      reason="Bucket không tồn tại và autocreate đang tắt. Tạo bucket hoặc bật tự tạo bucket."
+      ;;
+    *AccessDenied* | *InvalidAccessKeyId* | *SignatureDoesNotMatch*)
+      reason="Sai Access Key/Secret, thiếu quyền bucket hoặc sai chữ ký S3 (thử v4/v2)."
+      ;;
+    *Could\ not\ resolve* | *cURL\ error* | *SSL* | *certificate*)
+      reason="Không kết nối được endpoint S3. Kiểm tra API endpoint, DNS, port và HTTPS/SSL."
+      ;;
+  esac
+  [[ -n "$reason" ]] || reason="Không nhận được lỗi cụ thể từ AWS SDK."
+  die "Test kết nối/quyền ghi S3 thất bại: $reason"
+}
+
 # Tạo admin khi S3 vừa được ghi hoặc đã có cấu hình thật trong config.php.
 create_admin() {
   case "$S3_MODE" in
@@ -997,6 +1121,8 @@ print_failure_diagnosis() {
   done <<'HINTS'
 NoSuchBucket|InvalidBucketName|BucketAlreadyExists=>Kiểm tra tên bucket (chữ thường, không dấu _, 3-63 ký tự) và quyền tạo bucket.
 AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch=>Sai access key/secret, thiếu quyền bucket hoặc sai kiểu chữ ký S3 (thử v2/v4).
+PermanentRedirect|301 Moved Permanently|AuthorizationHeaderMalformed=>Sai region hoặc endpoint S3; kiểm tra Region/API endpoint.
+RequestTimeTooSkewed|clock skew=>Đồng bộ giờ hệ thống bằng NTP rồi chạy lại.
 Could not resolve host|Name or service not known|endpoint=>Kiểm tra hostname/endpoint S3 và DNS.
 SSL|certificate|TLS=>Kiểm tra use_ssl, cổng và chứng chỉ của endpoint S3.
 too early for operation|not yet seeded=>snapd chưa seed xong; chờ 1-2 phút rồi chạy lại.
@@ -1118,6 +1244,7 @@ main() {
   run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
   if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
+    run_step "Kiểm tra kết nối S3" test_s3_connection
     run_step "Tạo tài khoản admin" create_admin
     run_step "Xác minh Nextcloud" verify_nextcloud
   fi
