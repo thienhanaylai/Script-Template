@@ -436,6 +436,26 @@ parse_endpoint() {
   [[ -n "$ENDPOINT_HOST" ]] || die "API endpoint không hợp lệ."
 }
 
+# In ví dụ path-style và virtual-hosted style theo endpoint/bucket thực tế.
+show_path_style_examples() {
+  local host="$1" ssl="$2" port="$3" bucket="$4"
+  local scheme="https" port_part=""
+  [[ "$ssl" == "false" ]] && scheme="http"
+  if [[ -n "$port" ]]; then
+    if [[ "$scheme" == "https" && "$port" == "443" ]] ||
+      [[ "$scheme" == "http" && "$port" == "80" ]]; then
+      port_part=""
+    else
+      port_part=":$port"
+    fi
+  fi
+  printf '  Addressing model:\n' >&4
+  printf '    Path-style     (Y): %s://%s%s/%s/<object>\n' \
+    "$scheme" "$host" "$port_part" "$bucket" >&4
+  printf '    Virtual-hosted (N): %s://%s.%s%s/<object>\n' \
+    "$scheme" "$bucket" "$host" "$port_part" >&4
+}
+
 normalize_bool() {
   case "$1" in
     1 | true | yes | on) BOOL_VALUE="true" ;;
@@ -456,7 +476,7 @@ ask_signature() {
   local default="$1" default_choice="1" value=""
   [[ "$default" == "v2" ]] && default_choice="2"
   while :; do
-    printf 'Kiểu chữ ký S3:\n  1) v4 (mặc định)\n  2) v2 (legacy)\nChọn [%s]: ' "$default_choice" >&4
+    printf 'Signature version (S3):\n  1) v4 (khuyến nghị, mặc định)\n  2) v2 (legacy, chỉ provider cũ)\nChọn [%s]: ' "$default_choice" >&4
     IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
     value="$(trim_spaces "${value:-$default_choice}")"
     case "${value,,}" in
@@ -513,7 +533,7 @@ prompt_s3_config() {
       printf 'Region: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_REGION" >&4
       region="$NEXTCLOUD_S3_REGION"
     else
-      ask_value "Region (có thể để trống)" ""
+      ask_value "Region S3 compatible (có thể để trống; ví dụ hn1/hcm1)" ""
       region="$PROMPT_VALUE"
     fi
     if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
@@ -521,7 +541,7 @@ prompt_s3_config() {
       ssl="$BOOL_VALUE"
       printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
     else
-      ask_yes_no "Dùng HTTPS" "$default_ssl"
+      ask_yes_no "Dùng HTTPS (SSL/TLS)" "$default_ssl"
       ssl="$PROMPT_VALUE"
     fi
     if [[ -n "${NEXTCLOUD_S3_PORT:-}" ]]; then
@@ -538,15 +558,6 @@ prompt_s3_config() {
       ask_value "Port" "$default_port"
       port="$PROMPT_VALUE"
     fi
-    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
-    default_path="$BOOL_VALUE"
-    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
-      path_style="$default_path"
-      printf 'Path-style: %s (từ biến môi trường)\n' "$path_style" >&4
-    else
-      ask_yes_no "Dùng path-style (MinIO/Ceph thường cần)" "$default_path"
-      path_style="$PROMPT_VALUE"
-    fi
   fi
 
   # 2. Thông tin bucket và xác thực.
@@ -556,31 +567,49 @@ prompt_s3_config() {
     ask_required "Bucket S3"
     bucket="$PROMPT_VALUE"
   fi
+
   if [[ -n "$access" ]]; then
-    printf 'Access key: %s (từ biến môi trường)\n' "$access" >&4
+    printf 'Access Key ID: %s (từ biến môi trường)\n' "$access" >&4
   else
-    ask_required "Access key"
+    ask_required "Access Key ID"
     access="$PROMPT_VALUE"
   fi
   if [[ -n "$secret" ]]; then
-    printf 'Secret key: ****** (từ biến môi trường)\n' >&4
+    printf 'Secret Access Key: ****** (từ biến môi trường)\n' >&4
   else
-    ask_secret "Secret key"
+    ask_secret "Secret Access Key"
     secret="$PROMPT_VALUE"
   fi
 
-  # 3. Kiểu chữ ký.
+  # 3. Addressing model, chỉ với S3 compatible. Ví dụ dùng bucket thật.
+  if [[ "$provider" == "custom" ]]; then
+    show_path_style_examples "$hostname" "$ssl" "$port" "$bucket"
+    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
+    default_path="$BOOL_VALUE"
+    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+      path_style="$default_path"
+      printf 'Path-style (Addressing model): %s (từ biến môi trường)\n' "$path_style" >&4
+    else
+      ask_yes_no "Dùng path-style (Addressing model)" "$default_path"
+      path_style="$PROMPT_VALUE"
+    fi
+  fi
+
+  # 4. Kiểu chữ ký.
   normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"
   default_signature="$SIGNATURE_VALUE"
   if [[ -n "${NEXTCLOUD_S3_SIGNATURE:-}" ]]; then
     S3_SIGNATURE="$default_signature"
-    printf 'Kiểu chữ ký S3: %s (từ biến môi trường)\n' "$S3_SIGNATURE" >&4
+    printf 'Signature version: %s (từ biến môi trường)\n' "$S3_SIGNATURE" >&4
   else
     ask_signature "$default_signature"
     S3_SIGNATURE="$PROMPT_VALUE"
   fi
+  if [[ "$S3_SIGNATURE" == "v2" ]]; then
+    printf 'Lưu ý: v2 là legacy; phần lớn S3 compatible (Long Vân, MinIO, Ceph, R2) dùng v4.\n' >&4
+  fi
 
-  # 4. Tự tạo bucket.
+  # 5. Tự tạo bucket.
   normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
   default_autocreate="$BOOL_VALUE"
   if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]]; then
@@ -764,6 +793,11 @@ objectstore_is_s3() {
   as_root grep -Eq 'ObjectStore.*S3' "$CONFIG_PHP"
 }
 
+# Kiểm tra objectstore đang bật chữ ký v2 (legacy_auth).
+objectstore_uses_v2_signature() {
+  as_root grep -Eq "'legacy_auth'[[:space:]]*=>[[:space:]]*true" "$CONFIG_PHP"
+}
+
 # Đọc tên bucket từ objectstore đã cấu hình trong config.php.
 read_configured_bucket() {
   as_root sed -n "s/^[[:space:]]*'bucket'[[:space:]]*=>[[:space:]]*'\([^']*\)'.*/\1/p" "$CONFIG_PHP" |
@@ -799,6 +833,9 @@ prepare_primary_storage() {
       S3_BUCKET="$(read_configured_bucket)"
       [[ -n "$S3_BUCKET" ]] || S3_BUCKET="đã cấu hình trong config.php"
       log "INFO" "Phát hiện objectstore đã cấu hình; bỏ qua bước ghi."
+      if objectstore_uses_v2_signature; then
+        log "WARN" "config.php đang dùng chữ ký S3 v2 (legacy_auth). Nếu provider hỗ trợ v4, sửa thành false hoặc xoá dòng legacy_auth."
+      fi
     fi
   else
     if ((S3_ENV_READY)); then

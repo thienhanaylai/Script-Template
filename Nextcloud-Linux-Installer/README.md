@@ -47,17 +47,54 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từng phần:
 
 1. **Loại S3 trước**: Amazon S3 hoặc S3 compatible (MinIO/Ceph/R2/khác).
-2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port,
-   path-style.
+2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port.
 3. Bucket S3.
 4. Access key.
 5. Secret key (không hiển thị khi nhập).
-6. Kiểu chữ ký S3: v4 (mặc định) hoặc v2 (legacy).
-7. Tự tạo bucket nếu chưa có.
+6. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
+7. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
+8. Tự tạo bucket nếu chưa có.
 
 Với S3 compatible, API endpoint có thể nhập đầy đủ như
 `https://s3.example.com:9000`; script tự tách host, port và HTTPS. Nhập hostname
 gốc, không gồm tên bucket.
+
+### Đối chiếu S3 Browser
+
+Các trường trong script tương ứng với S3 Browser:
+
+| S3 Browser | Script |
+|---|---|
+| API Endpoint | API endpoint |
+| Access Key ID | Access key |
+| Secret Access Key | Secret key |
+| Use secure transfer (SSL/TLS) | Dùng HTTPS |
+| Signature version | Kiểu chữ ký S3 (v4/v2) |
+| Addressing model | Path-style / Virtual-hosted |
+
+S3 Browser mặc định dùng **Path-style** và **Signature V4**. Phần lớn nhà cung
+cấp S3 compatible, gồm Long Vân, cũng dùng cấu hình này.
+
+Ví dụ với endpoint `https://s3-hn1-api.longvan.vn` và bucket `ngogiabao-test`:
+
+```text
+Path-style (Y):
+  https://s3-hn1-api.longvan.vn/ngogiabao-test/<object>
+
+Virtual-hosted (N):
+  https://ngogiabao-test.s3-hn1-api.longvan.vn/<object>
+```
+
+Với Long Vân, chọn:
+
+```text
+API endpoint : https://s3-hn1-api.longvan.vn
+Region       : (để trống hoặc theo tài liệu Long Vân)
+Port         : 443
+HTTPS        : Y
+Path-style   : Y
+Signature    : v4
+```
 
 Sau khi nhập, script tự:
 
