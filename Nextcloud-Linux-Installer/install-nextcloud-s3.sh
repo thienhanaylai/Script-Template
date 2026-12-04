@@ -916,17 +916,20 @@ write_credentials() {
 
 # Kiểm tra kết nối S3 thật bằng AWS SDK trong Nextcloud Snap.
 test_s3_connection() {
-  local php_runner="${NEXTCLOUD_PHP_RUNNER:-/snap/nextcloud/current/bin/run-php}"
-  local script out reason loc
+  local script out reason loc php_cmd
+  local snap_common="${NEXTCLOUD_SNAP_COMMON:-/var/snap/nextcloud/common}"
+  local snap_php="${NEXTCLOUD_SNAP_PHP:-/snap/nextcloud/current/bin/run-php}"
+  local -a runner_cmd
 
-  if ! as_root test -x "$php_runner"; then
-    log "WARN" "Không tìm thấy $php_runner; bỏ qua test kết nối S3."
-    return 0
+  if ! script="$(as_root mktemp "$snap_common/nextcloud-s3-test.XXXXXX.php")"; then
+    die "Không tạo được file test S3 trong $snap_common."
   fi
-
-  script="$(mktemp /tmp/nextcloud-s3-test.XXXXXX.php)"
-  chmod 644 "$script"
-  cat >"$script" <<'PHP'
+  as_root chmod 644 "$script" ||
+    {
+      as_root rm -f "$script"
+      die "Không đặt được quyền cho file test S3."
+    }
+  if ! as_root tee "$script" >/dev/null <<'PHP'
 <?php
 $configFile = getenv('NC_CONFIG_PHP');
 $params = [];
@@ -1040,10 +1043,31 @@ try {
     exit(1);
 }
 PHP
+  then
+    as_root rm -f "$script"
+    die "Không ghi được file test S3."
+  fi
+
+  if [[ -n "${NEXTCLOUD_PHP_RUNNER:-}" ]]; then
+    runner_cmd=(as_root env NC_CONFIG_PHP="$CONFIG_PHP" "$NEXTCLOUD_PHP_RUNNER" "$script")
+  else
+    if ! command -v snap >/dev/null 2>&1; then
+      as_root rm -f "$script"
+      log "WARN" "Không có snap; bỏ qua test kết nối S3."
+      return 0
+    fi
+    if ! as_root test -x "$snap_php"; then
+      as_root rm -f "$script"
+      log "WARN" "Không tìm thấy $snap_php; bỏ qua test kết nối S3."
+      return 0
+    fi
+    php_cmd="NC_CONFIG_PHP=$(printf '%q' "$CONFIG_PHP") $(printf '%q' "$snap_php") $(printf '%q' "$script")"
+    runner_cmd=(as_root snap run --shell nextcloud.occ -c "$php_cmd")
+  fi
 
   log "INFO" "Đang kiểm tra kết nối và quyền ghi S3 bằng AWS SDK..."
-  if out="$(as_root env NC_CONFIG_PHP="$CONFIG_PHP" "$php_runner" "$script" 2>&1)"; then
-    rm -f "$script"
+  if out="$("${runner_cmd[@]}" 2>&1)"; then
+    as_root rm -f "$script"
     if [[ "$out" == *AUTOCREATE_OK* ]]; then
       log "WARN" "Bucket chưa tồn tại; Nextcloud sẽ tạo bucket khi cài đặt."
     else
@@ -1052,7 +1076,7 @@ PHP
     return 0
   fi
 
-  rm -f "$script"
+  as_root rm -f "$script"
   case "$out" in
     *BUCKET_NOT_EMPTY*)
       die "Bucket đang có object. Nextcloud Primary Storage cần bucket riêng và trống; dùng bucket mới hoặc xóa dữ liệu cũ."
