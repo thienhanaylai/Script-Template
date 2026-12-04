@@ -607,7 +607,7 @@ prompt_s3_config() {
     S3_SIGNATURE="$PROMPT_VALUE"
   fi
   if [[ "$S3_SIGNATURE" == "v2" ]]; then
-    printf 'Lưu ý: v2 là legacy; phần lớn S3 compatible (Long Vân, MinIO, Ceph, R2) dùng v4.\n' >&4
+    printf 'Lưu ý: v2 là legacy. Chỉ chọn v2 nếu provider hoặc S3 Browser đang dùng v2; nếu không rõ, chọn v4.\n' >&4
   fi
 
   # 5. Tự tạo bucket.

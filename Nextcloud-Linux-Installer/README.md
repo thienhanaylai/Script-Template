@@ -75,8 +75,9 @@ Các trường trong script tương ứng với S3 Browser:
 | Signature version | Kiểu chữ ký S3 (v4/v2) |
 | Addressing model | Path-style / Virtual-hosted |
 
-S3 Browser mặc định dùng **Path-style** và **Signature V4**. Phần lớn nhà cung
-cấp S3 compatible, gồm Long Vân, cũng dùng cấu hình này.
+S3 Browser mặc định dùng **Path-style** và **Signature V4**. Tài khoản S3
+Browser vẫn có thể được chỉnh sang **Signature V2**; khi đó Nextcloud dùng
+`legacy_auth => true`. Cả v2 và v4 đều có thể đúng nếu provider hỗ trợ.
 
 Ví dụ với endpoint `https://s3-hn1-api.longvan.vn` và bucket `ngogiabao-test`:
 
@@ -97,7 +98,7 @@ Region       : HN
 Port         : 443
 HTTPS        : Y
 Path-style   : Y
-Signature    : v4
+Signature    : v4 (hoặc v2 nếu S3 Browser/provider đang dùng v2)
 ```
 
 Sau khi nhập, script ghi `objectstore` vào `config.php`, rồi kiểm tra kết nối
@@ -156,8 +157,8 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 
 Khi hỏi tương tác và chọn S3 compatible (MinIO/Ceph/R2), script mặc định bật
 path-style; chọn `n` nếu provider của bạn không cần. Chọn chữ ký `v2` sẽ thêm
-`'legacy_auth' => true` vào `config.php`; chỉ dùng `v2` cho provider cũ không
-hỗ trợ v4.
+`'legacy_auth' => true` vào `config.php`; dùng `v2` khi provider hoặc S3 Browser
+đang dùng v2, nếu không rõ thì chọn v4.
 
 Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
 
