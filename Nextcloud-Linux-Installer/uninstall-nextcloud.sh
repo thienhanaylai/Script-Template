@@ -12,7 +12,18 @@ set -Eeuo pipefail
 
 # ===== 1. Cấu hình mặc định =====
 SCRIPT_NAME="$(basename "$0")"
-STARTED_AT="$(date +%s)"
+# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+now_ms() {
+  local value
+  value="$(date +%s%3N 2>/dev/null || true)"
+  if [[ "$value" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$value"
+  else
+    printf '%s000' "$(date +%s)"
+  fi
+}
+
+STARTED_AT="$(now_ms)"
 KEEP_DATA="${NEXTCLOUD_UNINSTALL_KEEP_DATA:-0}"
 ASSUME_YES="${NEXTCLOUD_UNINSTALL_YES:-0}"
 DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
@@ -30,7 +41,7 @@ STEP_TIMES=()
 log() {
   local level="$1"
   shift
-  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$level" "$*"
 }
 
 # Ghi lý do lỗi rồi dừng script; trap EXIT sẽ in báo cáo cuối.
@@ -286,24 +297,24 @@ verify_uninstall() {
   log "INFO" "Không còn Nextcloud Snap trên hệ thống."
 }
 
-# Chạy một bước, đo thời gian và lưu vào báo cáo cuối.
+# Chạy một bước, đo thời gian theo mili-giây và lưu vào báo cáo cuối.
 run_step() {
   local name="$1" start code elapsed
   shift
   LAST_STEP="$name"
-  start="$(date +%s)"
+  start="$(now_ms)"
   STEP_START="$start"
   log "INFO" "Bắt đầu: $name"
 
   if "$@"; then
-    elapsed=$(( $(date +%s) - start ))
+    elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
-    log "INFO" "Hoàn tất: $name (${elapsed}s)"
+    log "INFO" "Hoàn tất: $name (${elapsed}ms)"
   else
     code=$?
-    elapsed=$(( $(date +%s) - start ))
+    elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
-    log "ERROR" "Thất bại: $name (${elapsed}s, exit=$code)"
+    log "ERROR" "Thất bại: $name (${elapsed}ms, exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
     return "$code"
   fi
@@ -367,7 +378,7 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'Nextcloud  : %s (snap)\n' "$snap_state"
   printf 'Dữ liệu    : %s\n' "$data_state"
-  printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
+  printf 'Thời gian  : %sms\n' "$(( $(now_ms) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
   if [[ -e "$LOG_LATEST" ]]; then
     printf 'Theo dõi   : tail -F %q\n' "$LOG_LATEST"
@@ -376,7 +387,7 @@ print_summary() {
   if ((${#STEP_TIMES[@]} > 0)); then
     printf 'Chi tiết   :\n'
     for item in "${STEP_TIMES[@]}"; do
-      printf '  - %s: %ss\n' "${item%|*}" "${item##*|}"
+      printf '  - %s: %sms\n' "${item%|*}" "${item##*|}"
     done
   fi
 
@@ -385,7 +396,7 @@ print_summary() {
     last_entry=""
     ((${#STEP_TIMES[@]} > 0)) && last_entry="${STEP_TIMES[${#STEP_TIMES[@]} - 1]}"
     if ((STEP_START > 0)) && [[ "${last_entry%%|*}" != "$LAST_STEP" ]]; then
-      printf 'Thời gian bước lỗi: %ss\n' "$(( $(date +%s) - STEP_START ))"
+      printf 'Thời gian bước lỗi: %sms\n' "$(( $(now_ms) - STEP_START ))"
     fi
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"

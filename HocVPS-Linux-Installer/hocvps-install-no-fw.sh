@@ -129,11 +129,11 @@ def T(cmd,check=E,ansible_mode=I,verbose=I,show_progress=I):
 		if f and D.returncode!=0:A('\n[ERROR] Command failed with exit code',D.returncode);Q.exit(1)
 		return J
 	elif show_progress:
-		import threading as n;o=V.time();g=S.Popen(X,shell=E,stdout=S.PIPE,stderr=S.PIPE,text=E);p=n.Event()
+		import threading as n;o=V.time_ns();g=S.Popen(X,shell=E,stdout=S.PIPE,stderr=S.PIPE,text=E);p=n.Event()
 		def A1():
 			B=0
-			while not p.is_set():C=c(V.time()-o);D,F=m(C,60);G=e*(B%4);A(f"\rInstalling{G:<3} {D}m {F:02d}s",end=J,flush=E);V.sleep(1);B+=1
-		q=n.Thread(target=A1,daemon=E);q.start();L,K=g.communicate();p.set();q.join(timeout=1);A2=c(V.time()-o);A3,A4=m(A2,60);A(f"\rCompleted in {A3}m {A4:02d}s"+' '*30)
+			while not p.is_set():C=c((V.time_ns()-o)/1000000);G=e*(B%4);A(f"\rInstalling{G:<3} {C}ms",end=J,flush=E);V.sleep(1);B+=1
+		q=n.Thread(target=A1,daemon=E);q.start();L,K=g.communicate();p.set();q.join(timeout=1);A2=c((V.time_ns()-o)/1000000);A(f"\rCompleted in {A2}ms"+' '*30)
 		if f and g.returncode!=0:
 			if R and K:
 				import os;h=K.strip().split(os.linesep)if os.linesep in K else K.strip().split(G);i=all(r in A or A.strip()==J or s in A.upper()for A in h if A.strip())

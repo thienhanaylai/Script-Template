@@ -3,7 +3,18 @@
 set -Eeuo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_STARTED_AT="$(date +%s)"
+# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+now_ms() {
+  local value
+  value="$(date +%s%3N 2>/dev/null || true)"
+  if [[ "$value" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$value"
+  else
+    printf '%s000' "$(date +%s)"
+  fi
+}
+
+SCRIPT_STARTED_AT="$(now_ms)"
 KEEP_DATA="${OPENCLAW_UNINSTALL_KEEP_DATA:-0}"
 REMOVE_NODE="${OPENCLAW_UNINSTALL_REMOVE_NODE:-0}"
 ASSUME_YES="${OPENCLAW_UNINSTALL_YES:-0}"
@@ -44,7 +55,7 @@ EOF
 log() {
   local level="$1"
   shift
-  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$level" "$*"
 }
 
 die() {
@@ -311,20 +322,20 @@ run_step() {
   local started_at elapsed exit_code
 
   LAST_STEP="$name"
-  started_at="$(date +%s)"
+  started_at="$(now_ms)"
   log "INFO" "Bắt đầu: ${name}"
 
   if "$@"; then
-    elapsed=$(( $(date +%s) - started_at ))
-    log "INFO" "Hoàn tất: ${name} (${elapsed}s)"
+    elapsed=$(( $(now_ms) - started_at ))
+    log "INFO" "Hoàn tất: ${name} (${elapsed}ms)"
   else
     exit_code=$?
-    elapsed=$(( $(date +%s) - started_at ))
+    elapsed=$(( $(now_ms) - started_at ))
     if [[ -z "$LAST_ERROR_COMMAND" ]]; then
       LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
       LAST_ERROR_COMMAND="Bước thất bại: ${name}"
     fi
-    log "ERROR" "Thất bại: ${name} (${elapsed}s, exit=${exit_code})"
+    log "ERROR" "Thất bại: ${name} (${elapsed}ms, exit=${exit_code})"
     return "$exit_code"
   fi
 }
@@ -333,7 +344,7 @@ print_summary() {
   local exit_code="$1"
   local elapsed status openclaw_result node_result
 
-  elapsed=$(( $(date +%s) - SCRIPT_STARTED_AT ))
+  elapsed=$(( $(now_ms) - SCRIPT_STARTED_AT ))
 
   if command -v openclaw >/dev/null 2>&1; then
     openclaw_result="vẫn còn tại $(command -v openclaw)"
@@ -361,7 +372,7 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'OpenClaw   : %s\n' "$openclaw_result"
   printf 'Node.js    : %s\n' "$node_result"
-  printf 'Thời gian  : %ss\n' "$elapsed"
+  printf 'Thời gian  : %sms\n' "$elapsed"
   printf 'Log        : %s\n' "$LOG_FILE"
 
   if [[ "$exit_code" -ne 0 ]]; then

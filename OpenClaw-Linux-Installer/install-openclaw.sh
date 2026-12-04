@@ -11,7 +11,18 @@
 set -Eeuo pipefail
 
 # ===== 1. Cấu hình cố định =====
-STARTED_AT="$(date +%s)"
+# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+now_ms() {
+  local value
+  value="$(date +%s%3N 2>/dev/null || true)"
+  if [[ "$value" =~ ^[0-9]+$ ]]; then
+    printf '%s' "$value"
+  else
+    printf '%s000' "$(date +%s)"
+  fi
+}
+
+STARTED_AT="$(now_ms)"
 TARGET_VERSION="latest" # luôn cài bản mới nhất
 MIN_FREE_MB=768         # dung lượng trống tối thiểu
 WARN_MEMORY_MB=768      # cảnh báo khi RAM + swap thấp hơn
@@ -28,7 +39,7 @@ LAST_ERROR=""
 log() {
   local level="$1"
   shift
-  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*"
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$level" "$*"
 }
 
 # Ghi lý do lỗi rồi dừng script; trap EXIT sẽ in báo cáo và gợi ý khắc phục.
@@ -342,19 +353,21 @@ verify_openclaw() {
 }
 
 # ===== 9. Đo thời gian từng bước =====
-# Chạy một bước, đo thời gian và ghi nhận bước lỗi nếu thất bại.
+# Chạy một bước, đo thời gian theo mili-giây và ghi nhận bước lỗi nếu thất bại.
 run_step() {
-  local name="$1" start code
+  local name="$1" start code elapsed
   shift
   LAST_STEP="$name"
-  start="$(date +%s)"
+  start="$(now_ms)"
   log "INFO" "Bắt đầu: $name"
 
   if "$@"; then
-    log "INFO" "Hoàn tất: $name ($(( $(date +%s) - start ))s)"
+    elapsed=$(( $(now_ms) - start ))
+    log "INFO" "Hoàn tất: $name (${elapsed}ms)"
   else
     code=$?
-    log "ERROR" "Thất bại: $name ($(( $(date +%s) - start ))s, exit=$code)"
+    elapsed=$(( $(now_ms) - start ))
+    log "ERROR" "Thất bại: $name (${elapsed}ms, exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
     return "$code"
   fi
@@ -415,7 +428,7 @@ print_summary() {
   printf 'Node.js    : %s\n' "$(ver_or node node --version)"
   printf 'npm        : %s\n' "$(ver_or npm npm --version)"
   printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
-  printf 'Thời gian  : %ss\n' "$(( $(date +%s) - STARTED_AT ))"
+  printf 'Thời gian  : %sms\n' "$(( $(now_ms) - STARTED_AT ))"
   printf 'Log        : %s\n' "$LOG_FILE"
 
   if ((code == 0)); then
