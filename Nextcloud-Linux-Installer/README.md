@@ -20,6 +20,63 @@ Script tự cài `snapd` nếu máy chưa có.
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
 ```
 
+## Cài với S3 làm primary storage
+
+Dùng script riêng `install-nextcloud-s3.sh`. Toàn bộ file người dùng được lưu
+trên S3 thay vì ổ đĩa local.
+
+> Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
+> dữ liệu vì sẽ làm file cũ không truy cập được.
+
+### Cách 1 — cấu hình S3 sau
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+Script cài snap, ghi `objectstore` mẫu vào:
+
+```text
+/var/snap/nextcloud/current/nextcloud/config/config.php
+```
+
+với các giá trị `CHANGE_ME_BUCKET`, `CHANGE_ME_ACCESS_KEY`,
+`CHANGE_ME_SECRET_KEY`, `CHANGE_ME_REGION`, rồi dừng **trước** bước tạo admin.
+Sau đó:
+
+```bash
+sudo nano /var/snap/nextcloud/current/nextcloud/config/config.php
+# sửa bucket/key/secret/region (và thêm hostname/port nếu không dùng Amazon)
+
+sudo nextcloud.manual-install admin 'MatKhauManh'
+sudo nextcloud.occ config:system:set trusted_domains 1 --value=<IP>
+```
+
+### Cách 2 — cài hoàn chỉnh ngay
+
+```bash
+export NEXTCLOUD_S3_BUCKET='my-bucket'
+export NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID'
+export NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY'
+export NEXTCLOUD_S3_REGION='ap-southeast-1'
+
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+```
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NEXTCLOUD_S3_BUCKET` | — | Tên bucket |
+| `NEXTCLOUD_S3_ACCESS_KEY` | — | Access key ID |
+| `NEXTCLOUD_S3_SECRET_KEY` | — | Secret access key |
+| `NEXTCLOUD_S3_REGION` | — | Region Amazon (mặc định backend: `eu-west-1`) |
+| `NEXTCLOUD_S3_HOSTNAME` | — | Endpoint S3 không phải Amazon |
+| `NEXTCLOUD_S3_PORT` | — | Cổng endpoint |
+| `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
+| `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
+| `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
+
+Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
+
 ## Script làm gì
 
 1. Kiểm tra Ubuntu, kiến trúc, dung lượng, RAM và cổng 80.
@@ -207,6 +264,8 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 
 - Cài đặt, user thường: `~/.local/state/nextcloud-installer/`
 - Cài đặt, root: `/var/log/nextcloud-installer/`
+- Cài đặt S3 primary, user thường: `~/.local/state/nextcloud-s3-installer/`
+- Cài đặt S3 primary, root: `/var/log/nextcloud-s3-installer/`
 - Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`
 - Gỡ cài đặt, root: `/var/log/nextcloud-uninstaller/`
 
