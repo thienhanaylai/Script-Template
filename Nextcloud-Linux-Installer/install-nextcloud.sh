@@ -202,14 +202,22 @@ snapd_ready() {
 }
 
 # ===== 5. Cài Nextcloud Snap =====
-# Cài snap nextcloud; nếu đã có thì giữ nguyên để tránh ghi đè dữ liệu.
+# Cài snap nextcloud; hiển thị tiến độ tải/cài trực tiếp qua pseudo-TTY.
 install_nextcloud() {
   if snap_installed; then
     log "INFO" "Nextcloud Snap đã được cài; bỏ qua bước cài."
     return 0
   fi
-  log "INFO" "Đang cài Nextcloud Snap (có thể mất vài phút)."
-  as_root snap install nextcloud
+
+  log "INFO" "Đang cài Nextcloud Snap; tiến độ hiển thị bên dưới."
+  if command -v script >/dev/null 2>&1; then
+    # script tạo PTY để snap hiện thanh tiến độ realtime; -e giữ mã thoát.
+    # stdin từ /dev/null để không đọc nhầm phần script còn lại khi chạy curl | bash.
+    as_root script -q -e -c "snap install nextcloud" /dev/null </dev/null
+  else
+    log "WARN" "Không có lệnh script; snap sẽ không hiển thị tiến độ."
+    as_root snap install nextcloud
+  fi
 }
 
 # ===== 6. Cấu hình tối thiểu =====
@@ -404,6 +412,7 @@ print_summary() {
       printf 'Mật khẩu   : giữ nguyên (đã cấu hình trước đó)\n'
     fi
     printf 'Dữ liệu    : /var/snap/nextcloud/common/nextcloud/data\n'
+    printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     printf '%s\n' '-------------------------------------------------------'
     printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'
     printf 'Domain     : sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com\n'

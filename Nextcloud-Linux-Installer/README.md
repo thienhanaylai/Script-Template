@@ -24,7 +24,7 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 
 1. Kiểm tra Ubuntu, kiến trúc, dung lượng, RAM và cổng 80.
 2. Cài `snapd` nếu thiếu và chờ snapd sẵn sàng.
-3. Cài snap `nextcloud`.
+3. Cài snap `nextcloud` và hiển thị tiến độ tải/cài trực tiếp trên màn hình.
 4. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
 5. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
 6. Đặt `overwrite.cli.url` theo IP.
@@ -40,7 +40,11 @@ Sau khi chạy xong, script in:
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
 - Tổng thời gian và thời gian của từng bước
+- Lệnh xem lại log cài đặt
 - Bước lỗi, mã thoát và gợi ý khắc phục nếu cài thất bại
+
+Tiến độ cài Snap được hiển thị trực tiếp trong lúc chạy và đồng thời ghi vào
+file log.
 
 ## Cấu hình sau
 
