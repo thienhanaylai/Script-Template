@@ -35,7 +35,8 @@ sudo /tmp/hocvps-install-no-fw.sh
   nguồn tạo file.
 - Script **tự xóa chính nó** sau khi chạy hoặc khi nhận `INT`/`TERM`. Không chạy
   trực tiếp file trong Git working tree nếu bạn muốn giữ working tree sạch.
-- Bộ đếm tiến độ cài đặt được đo và hiển thị theo mili-giây (`ms`).
+- Bộ đếm tiến độ dưới 1 giây hiển thị theo mili-giây (`ms`); từ 1 giây trở
+  lên được làm tròn một chữ số, dạng `x.xs`.
 - Việc bỏ qua Firewalld/Fail2ban không đồng nghĩa máy chủ đã an toàn. Bạn phải tự
   quản lý firewall và cơ chế chống brute-force bên ngoài script.
 
@@ -44,7 +45,7 @@ sudo /tmp/hocvps-install-no-fw.sh
 SHA-256 của file khi được thêm vào repository:
 
 ```text
-FAC7FE47139C5564E1133C2788FF08C9E0C2CBCB36D004E082C52B4CA017BC7C
+C05A3AD1BE7BDB1F4FC5E390F1927D1A5264C1FBDC76B1F8C00FD31FBD9B4DC3
 ```
 
 Kiểm tra:

@@ -24,6 +24,17 @@ now_ms() {
   fi
 }
 
+# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+format_duration() {
+  local ms="$1" tenths
+  if ((ms < 1000)); then
+    printf '%sms' "$ms"
+    return
+  fi
+  tenths=$(( (ms + 50) / 100 ))
+  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+}
+
 STARTED_AT="$(now_ms)"
 ADMIN_USER="${NEXTCLOUD_ADMIN_USER:-admin}"
 ADMIN_PASS="${NEXTCLOUD_ADMIN_PASS:-}"
@@ -487,12 +498,12 @@ run_step() {
   if "$@"; then
     elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
-    log "INFO" "Hoàn tất: $name (${elapsed}ms)"
+    log "INFO" "Hoàn tất: $name ($(format_duration "$elapsed"))"
   else
     code=$?
     elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
-    log "ERROR" "Thất bại: $name (${elapsed}ms, exit=$code)"
+    log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
     return "$code"
   fi
@@ -549,7 +560,7 @@ print_summary() {
   else
     printf 'Địa chỉ    : chưa xác định\n'
   fi
-  printf 'Thời gian  : %sms\n' "$(( $(now_ms) - STARTED_AT ))"
+  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if [[ -e "$LOG_LATEST" ]]; then
     printf 'Theo dõi   : tail -F %q\n' "$LOG_LATEST"
@@ -558,7 +569,7 @@ print_summary() {
   if ((${#STEP_TIMES[@]} > 0)); then
     printf 'Chi tiết   :\n'
     for item in "${STEP_TIMES[@]}"; do
-      printf '  - %s: %sms\n' "${item%|*}" "${item##*|}"
+      printf '  - %s: %s\n' "${item%|*}" "$(format_duration "${item##*|}")"
     done
   fi
 
@@ -585,7 +596,8 @@ print_summary() {
     last_entry=""
     ((${#STEP_TIMES[@]} > 0)) && last_entry="${STEP_TIMES[${#STEP_TIMES[@]} - 1]}"
     if ((STEP_START > 0)) && [[ "${last_entry%%|*}" != "$LAST_STEP" ]]; then
-      printf 'Thời gian bước lỗi: %sms\n' "$(( $(now_ms) - STEP_START ))"
+      printf 'Thời gian bước lỗi: %s\n' \
+        "$(format_duration "$(( $(now_ms) - STEP_START ))")"
     fi
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"

@@ -22,6 +22,17 @@ now_ms() {
   fi
 }
 
+# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+format_duration() {
+  local ms="$1" tenths
+  if ((ms < 1000)); then
+    printf '%sms' "$ms"
+    return
+  fi
+  tenths=$(( (ms + 50) / 100 ))
+  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+}
+
 STARTED_AT="$(now_ms)"
 TARGET_VERSION="latest" # luôn cài bản mới nhất
 MIN_FREE_MB=768         # dung lượng trống tối thiểu
@@ -363,11 +374,11 @@ run_step() {
 
   if "$@"; then
     elapsed=$(( $(now_ms) - start ))
-    log "INFO" "Hoàn tất: $name (${elapsed}ms)"
+    log "INFO" "Hoàn tất: $name ($(format_duration "$elapsed"))"
   else
     code=$?
     elapsed=$(( $(now_ms) - start ))
-    log "ERROR" "Thất bại: $name (${elapsed}ms, exit=$code)"
+    log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
     return "$code"
   fi
@@ -428,7 +439,7 @@ print_summary() {
   printf 'Node.js    : %s\n' "$(ver_or node node --version)"
   printf 'npm        : %s\n' "$(ver_or npm npm --version)"
   printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
-  printf 'Thời gian  : %sms\n' "$(( $(now_ms) - STARTED_AT ))"
+  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
 
   if ((code == 0)); then

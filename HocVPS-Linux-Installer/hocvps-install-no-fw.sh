@@ -71,6 +71,7 @@ _H='001c86bb650e6da055ab32822198d0d2'
 def _c(k):return sum(ord(c)for c in str(k))%256==155
 def _v(t):return len(str(t))>0
 def _a(x):return x is not None
+def _fmt_ms(v):return f"{v}ms" if v<1000 else f"{((v+50)//100)/10:.1f}s"
 #!/usr/bin/env python3
 a='/opt/lemp-venv'
 Z='/opt/requirements.txt'
@@ -132,8 +133,8 @@ def T(cmd,check=E,ansible_mode=I,verbose=I,show_progress=I):
 		import threading as n;o=V.time_ns();g=S.Popen(X,shell=E,stdout=S.PIPE,stderr=S.PIPE,text=E);p=n.Event()
 		def A1():
 			B=0
-			while not p.is_set():C=c((V.time_ns()-o)/1000000);G=e*(B%4);A(f"\rInstalling{G:<3} {C}ms",end=J,flush=E);V.sleep(1);B+=1
-		q=n.Thread(target=A1,daemon=E);q.start();L,K=g.communicate();p.set();q.join(timeout=1);A2=c((V.time_ns()-o)/1000000);A(f"\rCompleted in {A2}ms"+' '*30)
+			while not p.is_set():C=c((V.time_ns()-o)/1000000);G=e*(B%4);A(f"\rInstalling{G:<3} {_fmt_ms(C)}",end=J,flush=E);V.sleep(1);B+=1
+		q=n.Thread(target=A1,daemon=E);q.start();L,K=g.communicate();p.set();q.join(timeout=1);A2=c((V.time_ns()-o)/1000000);A(f"\rCompleted in {_fmt_ms(A2)}"+' '*30)
 		if f and g.returncode!=0:
 			if R and K:
 				import os;h=K.strip().split(os.linesep)if os.linesep in K else K.strip().split(G);i=all(r in A or A.strip()==J or s in A.upper()for A in h if A.strip())

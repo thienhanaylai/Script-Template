@@ -14,6 +14,17 @@ now_ms() {
   fi
 }
 
+# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+format_duration() {
+  local ms="$1" tenths
+  if ((ms < 1000)); then
+    printf '%sms' "$ms"
+    return
+  fi
+  tenths=$(( (ms + 50) / 100 ))
+  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+}
+
 SCRIPT_STARTED_AT="$(now_ms)"
 KEEP_DATA="${OPENCLAW_UNINSTALL_KEEP_DATA:-0}"
 REMOVE_NODE="${OPENCLAW_UNINSTALL_REMOVE_NODE:-0}"
@@ -327,7 +338,7 @@ run_step() {
 
   if "$@"; then
     elapsed=$(( $(now_ms) - started_at ))
-    log "INFO" "Hoàn tất: ${name} (${elapsed}ms)"
+    log "INFO" "Hoàn tất: ${name} ($(format_duration "$elapsed"))"
   else
     exit_code=$?
     elapsed=$(( $(now_ms) - started_at ))
@@ -335,7 +346,7 @@ run_step() {
       LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
       LAST_ERROR_COMMAND="Bước thất bại: ${name}"
     fi
-    log "ERROR" "Thất bại: ${name} (${elapsed}ms, exit=${exit_code})"
+    log "ERROR" "Thất bại: ${name} ($(format_duration "$elapsed"), exit=${exit_code})"
     return "$exit_code"
   fi
 }
@@ -372,7 +383,7 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'OpenClaw   : %s\n' "$openclaw_result"
   printf 'Node.js    : %s\n' "$node_result"
-  printf 'Thời gian  : %sms\n' "$elapsed"
+  printf 'Thời gian  : %s\n' "$(format_duration "$elapsed")"
   printf 'Log        : %s\n' "$LOG_FILE"
 
   if [[ "$exit_code" -ne 0 ]]; then

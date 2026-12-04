@@ -1,7 +1,8 @@
 # OpenClaw + Node.js — Linux Quick Installer
 
 Script tự động chuẩn bị hệ thống, cài Node.js LTS và OpenClaw, sau đó kiểm tra
-kết quả. Thời gian của từng bước được đo theo mili-giây và ghi vào log tự động.
+kết quả. Thời gian được đo theo mili-giây; dưới 1 giây hiển thị `ms`, từ 1
+giây trở lên được làm tròn dạng `x.xs` và ghi vào log tự động.
 
 Script chỉ cài `openclaw@latest` theo phương thức npm. Installer chính thức luôn
 được gọi với `--no-prompt --no-onboard`, nên không hiện màn hình lựa chọn,
