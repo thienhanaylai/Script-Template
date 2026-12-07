@@ -69,10 +69,24 @@ S3_AUTOCREATE="true"
 S3_OBJECT_PREFIX="urn:oid:"
 S3_SIGNATURE="v4"
 SIGNATURE_VALUE=""
+S3_VALIDATION_ERROR=""
+S3_CONFIG_INVALID=0
 ENDPOINT_HOST=""
 ENDPOINT_PORT=""
 ENDPOINT_SSL="true"
 CRED_FILE=""
+S3_CONFIG_BACKUP=""
+CONFIG_MODIFIED_BY_SCRIPT=0
+NEXTCLOUD_INSTALLED_BY_SCRIPT=0
+SNAPD_INSTALLED_BY_SCRIPT=0
+INITIAL_SNAPD_INSTALLED=0
+INITIAL_CONFIG_EXISTS=0
+INITIAL_CONFIG_BACKUP=""
+INITIAL_CRED_BACKUP=""
+INITIAL_CRED_EXISTS=0
+ROLLBACK_DONE=0
+ROLLBACK_NEEDED=0
+STATE_DIR=""
 STEP_START=0
 STEP_TIMES=()
 
@@ -242,6 +256,7 @@ snap_run() {
 snapd_ready() {
   if ! command -v snap >/dev/null 2>&1; then
     log "WARN" "Chưa có snapd; đang cài snapd."
+    SNAPD_INSTALLED_BY_SCRIPT=1
     as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
       die "Không cập nhật được danh sách gói apt."
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y snapd ||
@@ -271,7 +286,113 @@ install_nextcloud() {
   fi
 
   log "INFO" "Đang cài Nextcloud Snap; tiến độ hiển thị bên dưới."
+  NEXTCLOUD_INSTALLED_BY_SCRIPT=1
   snap_run install nextcloud
+}
+
+# Chụp trạng thái trước khi thay đổi để có thể hoàn tác nếu quá trình cài lỗi.
+capture_initial_state() {
+  STATE_DIR="$(mktemp -d "${TMPDIR:-/tmp}/nextcloud-s3-state.XXXXXX")" ||
+    die "Không tạo được thư mục trạng thái tạm để rollback."
+
+  if command -v snap >/dev/null 2>&1; then
+    INITIAL_SNAPD_INSTALLED=1
+  else
+    INITIAL_SNAPD_INSTALLED=0
+  fi
+
+  if as_root test -f "$CONFIG_PHP"; then
+    INITIAL_CONFIG_EXISTS=1
+    INITIAL_CONFIG_BACKUP="$STATE_DIR/config.php"
+    as_root cp -p "$CONFIG_PHP" "$INITIAL_CONFIG_BACKUP" ||
+      die "Không sao lưu được config.php trước khi cài."
+  else
+    INITIAL_CONFIG_EXISTS=0
+  fi
+
+  if [[ -e "$HOME/nextcloud-credentials.txt" ]]; then
+    INITIAL_CRED_EXISTS=1
+    INITIAL_CRED_BACKUP="$STATE_DIR/nextcloud-credentials.txt"
+    cp -p "$HOME/nextcloud-credentials.txt" "$INITIAL_CRED_BACKUP" ||
+      die "Không sao lưu được file thông tin đăng nhập hiện có."
+  else
+    INITIAL_CRED_EXISTS=0
+  fi
+  ROLLBACK_NEEDED=1
+}
+
+# Khôi phục trạng thái ban đầu; không dùng die vì đang chạy trong EXIT trap.
+rollback_installation() {
+  local rollback_failed=0
+  ((ROLLBACK_NEEDED)) || return 0
+  ((ROLLBACK_DONE)) && return 0
+  ROLLBACK_DONE=1
+
+  log "WARN" "Đang hoàn tác thay đổi do cài đặt thất bại..."
+
+  if ((CONFIG_MODIFIED_BY_SCRIPT)); then
+    if ((INITIAL_CONFIG_EXISTS)) && [[ -f "$INITIAL_CONFIG_BACKUP" ]]; then
+      if ! as_root cp -p "$INITIAL_CONFIG_BACKUP" "$CONFIG_PHP"; then
+        log "ERROR" "Không khôi phục được $CONFIG_PHP."
+        rollback_failed=1
+      else
+        log "INFO" "Đã khôi phục config.php về trạng thái ban đầu."
+      fi
+    elif as_root test -e "$CONFIG_PHP"; then
+      if ! as_root rm -f "$CONFIG_PHP"; then
+        log "ERROR" "Không xóa được config.php đã tạo trong lần cài này."
+        rollback_failed=1
+      fi
+    fi
+  fi
+
+  if [[ -n "$S3_CONFIG_BACKUP" ]]; then
+    as_root rm -f "$S3_CONFIG_BACKUP" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "$CRED_FILE" ]]; then
+    if ((INITIAL_CRED_EXISTS)) && [[ -f "$INITIAL_CRED_BACKUP" ]]; then
+      cp -p "$INITIAL_CRED_BACKUP" "$CRED_FILE" ||
+        {
+          log "ERROR" "Không khôi phục được $CRED_FILE."
+          rollback_failed=1
+        }
+    elif [[ -e "$CRED_FILE" ]]; then
+      rm -f "$CRED_FILE" ||
+        {
+          log "ERROR" "Không xóa được file credentials đã tạo."
+          rollback_failed=1
+        }
+    fi
+  fi
+
+  if ((NEXTCLOUD_INSTALLED_BY_SCRIPT)) && snap_installed; then
+    log "INFO" "Đang gỡ Nextcloud Snap đã được cài trong lần chạy này..."
+    if ! as_root snap remove --purge nextcloud; then
+      log "ERROR" "Không gỡ được Nextcloud Snap; cần chạy: sudo snap remove --purge nextcloud"
+      rollback_failed=1
+    fi
+  fi
+
+  if ((SNAPD_INSTALLED_BY_SCRIPT)) && ! ((INITIAL_SNAPD_INSTALLED)); then
+    if command -v apt-get >/dev/null 2>&1; then
+      log "INFO" "Đang gỡ snapd đã được cài trong lần chạy này..."
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get purge -y snapd >/dev/null 2>&1 || {
+        log "WARN" "Không gỡ được snapd tự động; có thể gỡ thủ công nếu cần."
+        rollback_failed=1
+      }
+    fi
+  fi
+
+  if [[ -n "$STATE_DIR" && -d "$STATE_DIR" ]]; then
+    rm -rf "$STATE_DIR"
+  fi
+  if ((rollback_failed)); then
+    log "ERROR" "Hoàn tác chưa hoàn tất; kiểm tra các dòng ERROR ở trên."
+    return 1
+  fi
+  log "INFO" "Đã hoàn tác cài đặt; hệ thống trở về trạng thái ban đầu."
+  return 0
 }
 
 # ===== 6. Cấu hình S3 primary storage =====
@@ -465,7 +586,10 @@ normalize_bool() {
   case "$1" in
     1 | true | yes | on) BOOL_VALUE="true" ;;
     0 | false | no | off) BOOL_VALUE="false" ;;
-    *) die "Giá trị boolean không hợp lệ: $1." ;;
+    *)
+      BOOL_VALUE=""
+      return 1
+      ;;
   esac
 }
 
@@ -473,7 +597,10 @@ normalize_signature() {
   case "${1,,}" in
     v2 | 2 | s3) SIGNATURE_VALUE="v2" ;;
     v4 | 4 | latest | "") SIGNATURE_VALUE="v4" ;;
-    *) die "NEXTCLOUD_S3_SIGNATURE chỉ nhận v4 hoặc v2." ;;
+    *)
+      SIGNATURE_VALUE=""
+      return 1
+      ;;
   esac
 }
 
@@ -548,7 +675,7 @@ prompt_s3_config() {
       fi
       printf 'API endpoint không hợp lệ. Nhập hostname/IP, có thể kèm port.\n' >&4
       if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
-        die "NEXTCLOUD_S3_HOSTNAME không hợp lệ: $endpoint"
+        unset NEXTCLOUD_S3_HOSTNAME
       fi
     done
     hostname="$ENDPOINT_HOST"
@@ -562,16 +689,37 @@ prompt_s3_config() {
       region="$PROMPT_VALUE"
     fi
     if [[ -n "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
-      normalize_bool "$NEXTCLOUD_S3_USE_SSL"
-      ssl="$BOOL_VALUE"
-      printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
+      if normalize_bool "$NEXTCLOUD_S3_USE_SSL"; then
+        ssl="$BOOL_VALUE"
+        printf 'Dùng HTTPS: %s (từ biến môi trường)\n' "$ssl" >&4
+      else
+        printf 'NEXTCLOUD_S3_USE_SSL không hợp lệ; vui lòng nhập lại.\n' >&4
+        unset NEXTCLOUD_S3_USE_SSL
+        ask_yes_no "Dùng HTTPS (SSL/TLS)" "$default_ssl"
+        ssl="$PROMPT_VALUE"
+      fi
     else
       ask_yes_no "Dùng HTTPS (SSL/TLS)" "$default_ssl"
       ssl="$PROMPT_VALUE"
     fi
     if [[ -n "${NEXTCLOUD_S3_PORT:-}" ]]; then
-      printf 'Port: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_PORT" >&4
-      port="$NEXTCLOUD_S3_PORT"
+      if [[ "$NEXTCLOUD_S3_PORT" =~ ^[0-9]+$ ]] &&
+        ((10#$NEXTCLOUD_S3_PORT >= 1 && 10#$NEXTCLOUD_S3_PORT <= 65535)); then
+        printf 'Port: %s (từ biến môi trường)\n' "$NEXTCLOUD_S3_PORT" >&4
+        port="$NEXTCLOUD_S3_PORT"
+      else
+        printf 'NEXTCLOUD_S3_PORT không hợp lệ; vui lòng nhập lại.\n' >&4
+        unset NEXTCLOUD_S3_PORT
+        if [[ -n "$ENDPOINT_PORT" ]]; then
+          default_port="$ENDPOINT_PORT"
+        elif [[ "$ssl" == "true" ]]; then
+          default_port="443"
+        else
+          default_port="80"
+        fi
+        ask_value "Port" "$default_port"
+        port="$PROMPT_VALUE"
+      fi
     else
       if [[ -n "$ENDPOINT_PORT" ]]; then
         default_port="$ENDPOINT_PORT"
@@ -587,9 +735,13 @@ prompt_s3_config() {
 
   # 2. Thông tin bucket và xác thực.
   if [[ -n "$bucket" ]]; then
-    validate_bucket_name "$bucket" ||
-      die "Bucket S3 không hợp lệ: $bucket (3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang, không dùng dấu _)."
-    printf 'Bucket S3: %s (từ biến môi trường)\n' "$bucket" >&4
+    if validate_bucket_name "$bucket"; then
+      printf 'Bucket S3: %s (từ biến môi trường)\n' "$bucket" >&4
+    else
+      printf 'Bucket từ biến môi trường không hợp lệ; vui lòng nhập lại.\n' >&4
+      unset NEXTCLOUD_S3_BUCKET
+      bucket=""
+    fi
   else
     while :; do
       ask_required "Bucket S3"
@@ -608,6 +760,14 @@ prompt_s3_config() {
     ask_value "Object prefix (bucket có sẵn: ví dụ nextcloud/)" "urn:oid:"
     object_prefix="$PROMPT_VALUE"
   fi
+  if [[ -z "$object_prefix" || "$object_prefix" == /* || "$object_prefix" == *".."* ||
+    ! "$object_prefix" =~ ^[A-Za-z0-9._-][A-Za-z0-9._:/-]*$ ]]; then
+    if [[ -n "${NEXTCLOUD_S3_OBJECT_PREFIX:-}" ]]; then
+      printf 'NEXTCLOUD_S3_OBJECT_PREFIX không hợp lệ; dùng lại giá trị mặc định hoặc nhập lại.\n' >&4
+      unset NEXTCLOUD_S3_OBJECT_PREFIX
+    fi
+    object_prefix="urn:oid:"
+  fi
   [[ -n "$object_prefix" ]] || object_prefix="urn:oid:"
 
   if [[ -n "$access" ]]; then
@@ -617,7 +777,7 @@ prompt_s3_config() {
     access="$PROMPT_VALUE"
   fi
   if [[ -n "$secret" ]]; then
-    printf 'Secret Access Key: ****** (từ biến môi trường)\n' >&4
+    printf 'Secret Access Key: %s (từ biến môi trường)\n' "$secret" >&4
   else
     ask_secret "Secret Access Key"
     secret="$PROMPT_VALUE"
@@ -626,24 +786,36 @@ prompt_s3_config() {
   # 3. Addressing model, chỉ với S3 compatible. Ví dụ dùng bucket thật.
   if [[ "$provider" == "custom" ]]; then
     show_path_style_examples "$hostname" "$ssl" "$port" "$bucket"
-    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-true}"
-    default_path="$BOOL_VALUE"
-    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+    if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]] &&
+      normalize_bool "$NEXTCLOUD_S3_PATH_STYLE"; then
+      default_path="$BOOL_VALUE"
       path_style="$default_path"
       printf 'Path-style (Addressing model): %s (từ biến môi trường)\n' "$path_style" >&4
     else
+      if [[ -n "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+        printf 'NEXTCLOUD_S3_PATH_STYLE không hợp lệ; vui lòng nhập lại.\n' >&4
+        unset NEXTCLOUD_S3_PATH_STYLE
+      fi
       ask_yes_no "Dùng path-style (Addressing model)" "$default_path"
       path_style="$PROMPT_VALUE"
     fi
   fi
 
   # 4. Kiểu chữ ký.
-  normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"
-  default_signature="$SIGNATURE_VALUE"
-  if [[ -n "${NEXTCLOUD_S3_SIGNATURE:-}" ]]; then
+  if normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"; then
+    default_signature="$SIGNATURE_VALUE"
+  else
+    default_signature="v4"
+  fi
+  if [[ -n "${NEXTCLOUD_S3_SIGNATURE:-}" ]] &&
+    normalize_signature "$NEXTCLOUD_S3_SIGNATURE"; then
     S3_SIGNATURE="$default_signature"
     printf 'Signature version: %s (từ biến môi trường)\n' "$S3_SIGNATURE" >&4
   else
+    if [[ -n "${NEXTCLOUD_S3_SIGNATURE:-}" ]]; then
+      printf 'NEXTCLOUD_S3_SIGNATURE không hợp lệ; vui lòng nhập lại.\n' >&4
+      unset NEXTCLOUD_S3_SIGNATURE
+    fi
     ask_signature "$default_signature"
     S3_SIGNATURE="$PROMPT_VALUE"
   fi
@@ -652,12 +824,20 @@ prompt_s3_config() {
   fi
 
   # 5. Tự tạo bucket.
-  normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
-  default_autocreate="$BOOL_VALUE"
-  if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]]; then
+  if normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"; then
+    default_autocreate="$BOOL_VALUE"
+  else
+    default_autocreate="true"
+  fi
+  if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]] &&
+    normalize_bool "$NEXTCLOUD_S3_AUTOCREATE"; then
     autocreate="$default_autocreate"
     printf 'Tự tạo bucket: %s (từ biến môi trường)\n' "$autocreate" >&4
   else
+    if [[ -n "${NEXTCLOUD_S3_AUTOCREATE:-}" ]]; then
+      printf 'NEXTCLOUD_S3_AUTOCREATE không hợp lệ; vui lòng nhập lại.\n' >&4
+      unset NEXTCLOUD_S3_AUTOCREATE
+    fi
     ask_yes_no "Tự tạo bucket nếu chưa có" "$default_autocreate"
     autocreate="$PROMPT_VALUE"
   fi
@@ -677,31 +857,54 @@ prompt_s3_config() {
 # Kiểm tra các giá trị S3 đã có trong biến toàn cục.
 validate_s3_values() {
   if ((S3_ENV_READY)) && ! validate_bucket_name "$S3_BUCKET"; then
-    die "Bucket S3 không hợp lệ: $S3_BUCKET (3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang, không dùng dấu _)."
+    S3_VALIDATION_ERROR="Bucket S3 không hợp lệ: $S3_BUCKET (3-63 ký tự, chữ thường, số, dấu chấm/gạch ngang, không dùng dấu _)."
+    return 1
   fi
   if [[ "$S3_HOSTNAME" == http://* || "$S3_HOSTNAME" == https://* || "$S3_HOSTNAME" == */* ]]; then
-    die "NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
+    S3_VALIDATION_ERROR="NEXTCLOUD_S3_HOSTNAME chỉ nhận hostname, không kèm scheme/đường dẫn: $S3_HOSTNAME."
+    return 1
   fi
   if [[ -n "$S3_HOSTNAME" && ! "$S3_HOSTNAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-    die "NEXTCLOUD_S3_HOSTNAME không hợp lệ: $S3_HOSTNAME."
+    S3_VALIDATION_ERROR="NEXTCLOUD_S3_HOSTNAME không hợp lệ: $S3_HOSTNAME."
+    return 1
   fi
   if [[ -z "$S3_OBJECT_PREFIX" || "$S3_OBJECT_PREFIX" == /* || "$S3_OBJECT_PREFIX" == *".."* ||
     ! "$S3_OBJECT_PREFIX" =~ ^[A-Za-z0-9._-][A-Za-z0-9._:/-]*$ ]]; then
-    die "Object prefix không hợp lệ: $S3_OBJECT_PREFIX."
+    S3_VALIDATION_ERROR="Object prefix không hợp lệ: $S3_OBJECT_PREFIX."
+    return 1
   fi
   if [[ -n "$S3_PORT" ]]; then
-    [[ "$S3_PORT" =~ ^[0-9]+$ ]] || die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
-    ((10#$S3_PORT >= 1 && 10#$S3_PORT <= 65535)) ||
-      die "NEXTCLOUD_S3_PORT phải trong khoảng 1-65535: $S3_PORT."
+    if [[ ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
+      S3_VALIDATION_ERROR="NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
+      return 1
+    fi
+    if ! ((10#$S3_PORT >= 1 && 10#$S3_PORT <= 65535)); then
+      S3_VALIDATION_ERROR="NEXTCLOUD_S3_PORT phải trong khoảng 1-65535: $S3_PORT."
+      return 1
+    fi
   fi
   if ((S3_ENV_READY)) && [[ -z "$S3_HOSTNAME" && -z "$S3_REGION" ]]; then
     log "WARN" "Không có hostname/region S3; backend dùng region mặc định eu-west-1."
   fi
 
-  case "$S3_USE_SSL" in true | false) ;; *) die "S3_USE_SSL không hợp lệ: $S3_USE_SSL." ;; esac
-  case "$S3_PATH_STYLE" in true | false) ;; *) die "S3_PATH_STYLE không hợp lệ: $S3_PATH_STYLE." ;; esac
-  case "$S3_AUTOCREATE" in true | false) ;; *) die "S3_AUTOCREATE không hợp lệ: $S3_AUTOCREATE." ;; esac
-  case "$S3_SIGNATURE" in v4 | v2) ;; *) die "S3_SIGNATURE không hợp lệ: $S3_SIGNATURE." ;; esac
+  case "$S3_USE_SSL" in
+    true | false) ;;
+    *) S3_VALIDATION_ERROR="S3_USE_SSL không hợp lệ: $S3_USE_SSL."; return 1 ;;
+  esac
+  case "$S3_PATH_STYLE" in
+    true | false) ;;
+    *) S3_VALIDATION_ERROR="S3_PATH_STYLE không hợp lệ: $S3_PATH_STYLE."; return 1 ;;
+  esac
+  case "$S3_AUTOCREATE" in
+    true | false) ;;
+    *) S3_VALIDATION_ERROR="S3_AUTOCREATE không hợp lệ: $S3_AUTOCREATE."; return 1 ;;
+  esac
+  case "$S3_SIGNATURE" in
+    v4 | v2) ;;
+    *) S3_VALIDATION_ERROR="S3_SIGNATURE không hợp lệ: $S3_SIGNATURE."; return 1 ;;
+  esac
+  S3_VALIDATION_ERROR=""
+  return 0
 }
 
 # Đọc biến môi trường S3; đặt placeholder nếu chưa cấu hình.
@@ -711,6 +914,7 @@ load_s3_config() {
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
   S3_OBJECT_PREFIX="${NEXTCLOUD_S3_OBJECT_PREFIX:-urn:oid:}"
   S3_ENV_PARTIAL=0
+  S3_CONFIG_INVALID=0
 
   if [[ -z "$bucket" && -z "$access" && -z "$secret" ]]; then
     S3_ENV_READY=0
@@ -734,14 +938,30 @@ load_s3_config() {
     S3_HOSTNAME="${NEXTCLOUD_S3_HOSTNAME:-}"
     S3_REGION="${NEXTCLOUD_S3_REGION:-}"
     S3_PORT="${NEXTCLOUD_S3_PORT:-}"
-    normalize_bool "${NEXTCLOUD_S3_USE_SSL:-true}"
-    S3_USE_SSL="$BOOL_VALUE"
-    normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-false}"
-    S3_PATH_STYLE="$BOOL_VALUE"
-    normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"
-    S3_AUTOCREATE="$BOOL_VALUE"
-    normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"
-    S3_SIGNATURE="$SIGNATURE_VALUE"
+    if normalize_bool "${NEXTCLOUD_S3_USE_SSL:-true}"; then
+      S3_USE_SSL="$BOOL_VALUE"
+    else
+      S3_CONFIG_INVALID=1
+      S3_USE_SSL="true"
+    fi
+    if normalize_bool "${NEXTCLOUD_S3_PATH_STYLE:-false}"; then
+      S3_PATH_STYLE="$BOOL_VALUE"
+    else
+      S3_CONFIG_INVALID=1
+      S3_PATH_STYLE="false"
+    fi
+    if normalize_bool "${NEXTCLOUD_S3_AUTOCREATE:-true}"; then
+      S3_AUTOCREATE="$BOOL_VALUE"
+    else
+      S3_CONFIG_INVALID=1
+      S3_AUTOCREATE="true"
+    fi
+    if normalize_signature "${NEXTCLOUD_S3_SIGNATURE:-v4}"; then
+      S3_SIGNATURE="$SIGNATURE_VALUE"
+    else
+      S3_CONFIG_INVALID=1
+      S3_SIGNATURE="v4"
+    fi
   else
     S3_ENV_READY=0
     S3_ENV_PARTIAL=1
@@ -758,7 +978,14 @@ load_s3_config() {
     S3_SIGNATURE="v4"
   fi
 
-  validate_s3_values
+  if ! validate_s3_values; then
+    S3_CONFIG_INVALID=1
+  fi
+  if ((S3_CONFIG_INVALID)); then
+    S3_ENV_READY=0
+    S3_ENV_PARTIAL=0
+    S3_MODE="pending"
+  fi
 }
 
 # Tạo khối 'objectstore' => [...] cho config.php.
@@ -832,7 +1059,49 @@ write_objectstore() {
   fi
 
   rm -f "$tmp" "$edited"
+  S3_CONFIG_BACKUP="$backup"
+  CONFIG_MODIFIED_BY_SCRIPT=1
   log "INFO" "Đã sao lưu config.php: $backup"
+}
+
+# Hỏi lại toàn bộ cấu hình cho đến khi hợp lệ về mặt cú pháp rồi ghi vào config.
+# File descriptor 3/4 phải được mở bởi caller.
+prompt_and_write_s3() {
+  while :; do
+    prompt_s3_config
+    S3_ENV_READY=1
+    if validate_s3_values; then
+      log "INFO" "Đã nhập cấu hình S3 cho bucket: $S3_BUCKET."
+      write_objectstore "$(build_objectstore_block)"
+      S3_MODE="installed"
+      return 0
+    fi
+    printf '%s Vui lòng nhập lại cấu hình.\n' "$S3_VALIDATION_ERROR" >&4
+  done
+}
+
+# Khôi phục config trước objectstore để có thể nhập lại S3 sau khi test thất bại.
+restore_config_for_retry() {
+  local backup="$S3_CONFIG_BACKUP"
+  if [[ -n "$backup" ]] && as_root test -f "$backup"; then
+    as_root cp -p "$backup" "$CONFIG_PHP" || return 1
+    as_root rm -f "$backup" >/dev/null 2>&1 || true
+  elif ((INITIAL_CONFIG_EXISTS)) && [[ -f "$INITIAL_CONFIG_BACKUP" ]]; then
+    as_root cp -p "$INITIAL_CONFIG_BACKUP" "$CONFIG_PHP" || return 1
+  else
+    return 1
+  fi
+  S3_CONFIG_BACKUP=""
+  CONFIG_MODIFIED_BY_SCRIPT=0
+  return 0
+}
+
+# Bỏ cấu hình S3 từ biến môi trường để lần nhập lại không lặp lại giá trị sai.
+clear_s3_environment_for_retry() {
+  unset NEXTCLOUD_S3_BUCKET NEXTCLOUD_S3_ACCESS_KEY NEXTCLOUD_S3_SECRET_KEY
+  unset NEXTCLOUD_S3_HOSTNAME NEXTCLOUD_S3_REGION NEXTCLOUD_S3_PORT
+  unset NEXTCLOUD_S3_USE_SSL NEXTCLOUD_S3_PATH_STYLE
+  unset NEXTCLOUD_S3_OBJECT_PREFIX NEXTCLOUD_S3_SIGNATURE NEXTCLOUD_S3_AUTOCREATE
 }
 
 # Kiểm tra config.php đã có objectstore chưa.
@@ -900,15 +1169,12 @@ prepare_primary_storage() {
       S3_MODE="installed"
     elif open_prompt_fd; then
       log "INFO" "Chưa có đủ thông tin S3; hỏi cấu hình từng phần."
-      prompt_s3_config
+      prompt_and_write_s3
       close_prompt_fd
-      S3_ENV_READY=1
-      validate_s3_values
-      log "INFO" "Đã nhập cấu hình S3 cho bucket: $S3_BUCKET."
-      write_objectstore "$(build_objectstore_block)"
-      S3_MODE="installed"
     elif ((S3_ENV_PARTIAL)); then
       die "Chỉ đặt một phần biến S3. Đặt đủ NEXTCLOUD_S3_BUCKET/ACCESS_KEY/SECRET_KEY hoặc chạy trong terminal để nhập từng phần."
+    elif ((S3_CONFIG_INVALID)); then
+      die "Cấu hình S3 từ biến môi trường không hợp lệ: ${S3_VALIDATION_ERROR:-hãy kiểm tra lại các giá trị S3}."
     else
       write_objectstore "$(build_objectstore_block)"
       S3_MODE="pending"
@@ -1147,12 +1413,16 @@ PHP
     *PREFIX_NOT_EMPTY:*)
       prefix="${out#*PREFIX_NOT_EMPTY:}"
       prefix="${prefix%%$'\n'*}"
-      die "Prefix '$prefix' đã có object trong bucket. Chọn object prefix khác (ví dụ nextcloud/) hoặc xóa dữ liệu dưới prefix đó."
+      LAST_ERROR="Prefix '$prefix' đã có object trong bucket. Chọn object prefix khác (ví dụ nextcloud/) hoặc xóa dữ liệu dưới prefix đó."
+      log "ERROR" "$LAST_ERROR"
+      return 1
       ;;
     *REGION_MISMATCH:*)
       loc="${out#*REGION_MISMATCH:}"
       loc="${loc%%$'\n'*}"
-      die "Bucket thuộc region '$loc'. Đặt 'region' => '$loc' trong config.php rồi chạy lại."
+      LAST_ERROR="Bucket thuộc region '$loc'. Đặt region '$loc' rồi thử lại."
+      log "ERROR" "$LAST_ERROR"
+      return 1
       ;;
   esac
 
@@ -1173,7 +1443,35 @@ PHP
       ;;
   esac
   [[ -n "$reason" ]] || reason="Không nhận được lỗi cụ thể từ AWS SDK."
-  die "Test kết nối/quyền ghi S3 thất bại: $reason"
+  LAST_ERROR="Test kết nối/quyền ghi S3 thất bại: $reason"
+  log "ERROR" "$LAST_ERROR"
+  return 1
+}
+
+# Nếu test S3 thất bại trong phiên tương tác, khôi phục config và hỏi lại.
+test_s3_with_retry() {
+  while :; do
+    LAST_ERROR=""
+    if test_s3_connection; then
+      return 0
+    fi
+
+    if (( ! CONFIG_MODIFIED_BY_SCRIPT )) || ! open_prompt_fd; then
+      return 1
+    fi
+
+    printf '\nCấu hình S3 không kết nối được. Vui lòng nhập lại.\n' >&4
+    if ! restore_config_for_retry; then
+      close_prompt_fd
+      return 1
+    fi
+    clear_s3_environment_for_retry
+    if ! prompt_and_write_s3; then
+      close_prompt_fd
+      return 1
+    fi
+    close_prompt_fd
+  done
 }
 
 # Tạo admin khi S3 vừa được ghi hoặc đã có cấu hình thật trong config.php.
@@ -1363,6 +1661,11 @@ on_exit() {
   local code=$?
   set +e
   trap - ERR EXIT
+  if ((code != 0)); then
+    rollback_installation || true
+  elif [[ -n "$STATE_DIR" && -d "$STATE_DIR" ]]; then
+    rm -rf "$STATE_DIR"
+  fi
   print_summary "$code"
   exit "$code"
 }
@@ -1386,12 +1689,13 @@ main() {
   [[ "$EUID" -ne 0 ]] || log "WARN" "Đang chạy bằng root; cấu hình sẽ thuộc tài khoản root."
 
   run_step "Kiểm tra môi trường" preflight_environment
+  capture_initial_state
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
   run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
   if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
-    run_step "Kiểm tra kết nối S3" test_s3_connection
+    run_step "Kiểm tra kết nối S3" test_s3_with_retry
     run_step "Tạo tài khoản admin" create_admin
     run_step "Xác minh Nextcloud" verify_nextcloud
   fi
