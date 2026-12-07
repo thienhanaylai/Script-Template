@@ -499,18 +499,19 @@ install_gateway_service() {
     die "Không khởi động được Gateway service."
 }
 
-# Chờ Gateway trả lời để xác nhận Control UI đã sẵn sàng.
+# Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
 verify_gateway() {
   local status=""
-  for _ in {1..20}; do
-    if status="$(openclaw gateway status --require-rpc 2>&1)"; then
-      log "INFO" "Gateway Control UI đã sẵn sàng: $GATEWAY_URL"
+  for _ in {1..30}; do
+    if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
+      log "INFO" "Control UI đã phản hồi: $GATEWAY_URL"
       return 0
     fi
     sleep 1
   done
+  status="$(openclaw gateway status 2>&1 || true)"
   printf '%s\n' "$status" >&2
-  die "Gateway chưa sẵn sàng sau 20 giây; kiểm tra: openclaw gateway status."
+  die "Control UI chưa phản hồi sau 30 giây; kiểm tra: openclaw gateway status."
 }
 
 # ===== 9. Đo thời gian từng bước =====
