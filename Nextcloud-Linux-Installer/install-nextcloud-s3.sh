@@ -55,6 +55,8 @@ NC_VERSION=""
 NC_HTTP_PORT=""
 REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
 RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-0}"
+# Cổng mặc định của dịch vụ phổ biến; không dùng cho cổng random.
+RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
 # installed = vừa ghi S3 từ biến môi trường; configured = đọc objectstore có sẵn;
 # pending = còn giá trị CHANGE_ME, chờ người dùng sửa config.php.
 S3_MODE=""
@@ -171,19 +173,72 @@ snap_installed() {
 
 # Kiểm tra cổng TCP đã có tiến trình lắng nghe hay chưa.
 port_in_use() {
-  command -v ss >/dev/null 2>&1 || return 1
-  [[ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]]
+  local out
+  if command -v ss >/dev/null 2>&1; then
+    [[ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]]
+    return
+  fi
+  if command -v netstat >/dev/null 2>&1; then
+    out="$(netstat -ltn 2>/dev/null || true)"
+    awk -v p=":$1" '$4 ~ p "$" { found = 1 } END { exit(found ? 0 : 1) }' <<<"$out"
+    return
+  fi
+  return 1
 }
 
-# Chọn cổng TCP ngẫu nhiên trong dải 20000-59999 chưa bị chiếm.
+# Cổng có nằm trong danh sách mặc định của dịch vụ khác không.
+reserved_port() {
+  [[ " $RESERVED_PORTS " == *" $1 "* ]]
+}
+
+# Cổng đã đăng ký cho dịch vụ TCP khác trong /etc/services hay chưa.
+registered_service_port() {
+  [[ -r /etc/services ]] || return 1
+  awk -v p="$1" '
+    $2 ~ /\/tcp$/ {
+      split($2, a, "/")
+      if (a[1] + 0 == p) { found = 1; exit }
+    }
+    END { exit(found ? 0 : 1) }
+  ' /etc/services
+}
+
+# Chọn cổng TCP ngẫu nhiên, tránh cổng dịch vụ và dải ephemeral của kernel.
 random_free_port() {
-  local i port
-  for ((i = 0; i < 50; i++)); do
-    port=$(( (RANDOM % 40000) + 20000 ))
-    if ! port_in_use "$port"; then
-      printf '%s' "$port"
-      return 0
-    fi
+  local i port eph_low=32768 eph_high=60999 low high span
+
+  if [[ -r /proc/sys/net/ipv4/ip_local_port_range ]]; then
+    read -r eph_low eph_high </proc/sys/net/ipv4/ip_local_port_range || true
+  fi
+  [[ "$eph_low" =~ ^[0-9]+$ ]] || eph_low=32768
+  [[ "$eph_high" =~ ^[0-9]+$ ]] || eph_high=60999
+
+  # Ưu tiên khoảng dưới ephemeral (thường 20000-32767); nếu không đủ thì
+  # dùng khoảng trên ephemeral.
+  if ((eph_low > 20001)); then
+    low=20000
+    high=$((eph_low - 1))
+  elif ((eph_high < 65535)); then
+    low=$((eph_high + 1))
+    high=65535
+  else
+    low=20000
+    high=32767
+  fi
+  span=$((high - low + 1))
+  if ((span < 1000)); then
+    low=20000
+    high=32767
+    span=$((high - low + 1))
+  fi
+
+  for ((i = 0; i < 200; i++)); do
+    port=$(( RANDOM % span + low ))
+    reserved_port "$port" && continue
+    registered_service_port "$port" && continue
+    port_in_use "$port" && continue
+    printf '%s' "$port"
+    return 0
   done
   return 1
 }
@@ -205,13 +260,21 @@ resolve_http_port() {
     ((port >= 1 && port <= 65535)) ||
       die "NEXTCLOUD_HTTP_PORT phải trong khoảng 1-65535: $REQUESTED_HTTP_PORT."
     NC_HTTP_PORT="$port"
+    if [[ "$NC_HTTP_PORT" != "80" ]]; then
+      if reserved_port "$NC_HTTP_PORT" || registered_service_port "$NC_HTTP_PORT"; then
+        log "WARN" "Cổng $NC_HTTP_PORT là cổng mặc định của dịch vụ khác; kiểm tra kỹ."
+      fi
+      if port_in_use "$NC_HTTP_PORT"; then
+        log "WARN" "Cổng $NC_HTTP_PORT đang được dùng; Nextcloud có thể không khởi động được."
+      fi
+    fi
     log "INFO" "Cổng HTTP do người dùng chọn: $NC_HTTP_PORT."
     return 0
   fi
 
   if ((random_flag)); then
     NC_HTTP_PORT="$(random_free_port)" ||
-      die "Không tìm được cổng HTTP trống sau 50 lần thử."
+      die "Không tìm được cổng HTTP trống sau 200 lần thử."
     log "INFO" "Cổng HTTP ngẫu nhiên: $NC_HTTP_PORT."
     return 0
   fi
@@ -390,6 +453,8 @@ configure_http_port() {
     return 0
   fi
   if [[ "$current" != "$NC_HTTP_PORT" ]]; then
+    port_in_use "$NC_HTTP_PORT" &&
+      die "Cổng $NC_HTTP_PORT vừa bị dịch vụ khác dùng; chọn cổng khác."
     log "INFO" "Đặt Nextcloud HTTP port=$NC_HTTP_PORT."
     as_root snap set nextcloud ports.http="$NC_HTTP_PORT" ||
       die "Không đặt được cổng HTTP $NC_HTTP_PORT."

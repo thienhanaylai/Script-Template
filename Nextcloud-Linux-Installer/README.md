@@ -33,14 +33,27 @@ chọn ngẫu nhiên:
 # Cổng cố định
 NEXTCLOUD_HTTP_PORT=8080 bash install-nextcloud.sh
 
-# Cổng ngẫu nhiên chưa bị chiếm (dải 20000-59999)
+# Cổng ngẫu nhiên an toàn (tránh cổng dịch vụ và dải ephemeral)
 NEXTCLOUD_RANDOM_PORT=1 bash install-nextcloud.sh
 ```
+
+Cổng random được chọn trong khoảng an toàn (thường `20000-32767`, dưới dải
+ephemeral của kernel) và tự động loại trừ:
+
+- Cổng mặc định phổ biến: `80`, `443`, `3000`, `3306`, `5432`, `6379`, `8080`,
+  `8443`, `9090`, `27017`, `25565`, `32400`...
+- Cổng đã đăng ký cho dịch vụ TCP khác trong `/etc/services`.
+- Cổng đang có tiến trình listen (kiểm tra bằng `ss`, dự phòng `netstat`).
+- Dải ephemeral `/proc/sys/net/ipv4/ip_local_port_range`; nếu dải này chiếm
+  khoảng ưu tiên, script chọn khoảng khác.
 
 Nếu cổng 80 đang bận và chưa cài Nextcloud Snap, script tự chọn cổng ngẫu
 nhiên thay vì dừng. Cổng đã chọn được dùng trong URL tổng kết,
 `overwrite.cli.url`, file credentials và kiểm tra `status.php`. Chạy lại script
 mà không đặt biến cổng sẽ giữ cổng hiện có trong Snap.
+
+Nếu bạn tự đặt `NEXTCLOUD_HTTP_PORT`, script vẫn cảnh báo khi cổng đó nằm trong
+danh sách mặc định của dịch vụ khác hoặc đang bận.
 
 | Biến | Mặc định | Ý nghĩa |
 |---|---|---|
