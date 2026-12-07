@@ -2,6 +2,8 @@
 #
 # Cài Nextcloud Snap với S3 làm PRIMARY STORAGE (objectstore).
 # Đây không phải External Storage: toàn bộ file người dùng chính được lưu trên S3.
+# Cổng HTTP mặc định 80; có thể dùng NEXTCLOUD_HTTP_PORT hoặc
+# NEXTCLOUD_RANDOM_PORT=1; nếu cổng 80 bận, script tự chọn cổng ngẫu nhiên.
 # Không truyền thông tin S3: script ghi cấu hình mẫu và chờ cấu hình sau.
 # Truyền đủ biến S3: script ghi cấu hình, tạo admin và hoàn tất luôn.
 # Chạy lại sau khi sửa config.php mẫu: tự tạo admin với mật khẩu ngẫu nhiên.
@@ -50,6 +52,9 @@ LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 SERVER_IP=""
 NC_VERSION=""
+NC_HTTP_PORT=""
+REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
+RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-0}"
 # installed = vừa ghi S3 từ biến môi trường; configured = đọc objectstore có sẵn;
 # pending = còn giá trị CHANGE_ME, chờ người dùng sửa config.php.
 S3_MODE=""
@@ -170,6 +175,87 @@ port_in_use() {
   [[ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]]
 }
 
+# Chọn cổng TCP ngẫu nhiên trong dải 20000-59999 chưa bị chiếm.
+random_free_port() {
+  local i port
+  for ((i = 0; i < 50; i++)); do
+    port=$(( (RANDOM % 40000) + 20000 ))
+    if ! port_in_use "$port"; then
+      printf '%s' "$port"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Xác định cổng HTTP: biến môi trường → random → 80 hoặc random khi 80 bận.
+resolve_http_port() {
+  local random_flag="${RANDOM_HTTP_PORT,,}" port
+
+  case "$random_flag" in
+    1 | true | yes | on) random_flag=1 ;;
+    0 | false | no | off | "") random_flag=0 ;;
+    *) die "NEXTCLOUD_RANDOM_PORT chỉ nhận true/false." ;;
+  esac
+
+  if [[ -n "$REQUESTED_HTTP_PORT" ]]; then
+    [[ "$REQUESTED_HTTP_PORT" =~ ^[0-9]+$ ]] ||
+      die "NEXTCLOUD_HTTP_PORT phải là số: $REQUESTED_HTTP_PORT."
+    port=$((10#$REQUESTED_HTTP_PORT))
+    ((port >= 1 && port <= 65535)) ||
+      die "NEXTCLOUD_HTTP_PORT phải trong khoảng 1-65535: $REQUESTED_HTTP_PORT."
+    NC_HTTP_PORT="$port"
+    log "INFO" "Cổng HTTP do người dùng chọn: $NC_HTTP_PORT."
+    return 0
+  fi
+
+  if ((random_flag)); then
+    NC_HTTP_PORT="$(random_free_port)" ||
+      die "Không tìm được cổng HTTP trống sau 50 lần thử."
+    log "INFO" "Cổng HTTP ngẫu nhiên: $NC_HTTP_PORT."
+    return 0
+  fi
+
+  if snap_installed; then
+    port="$(as_root snap get nextcloud ports.http 2>/dev/null || true)"
+    if [[ "$port" =~ ^[0-9]+$ ]] && ((10#$port >= 1 && 10#$port <= 65535)); then
+      NC_HTTP_PORT=$((10#$port))
+      log "INFO" "Giữ cổng HTTP hiện tại: $NC_HTTP_PORT."
+      return 0
+    fi
+  fi
+
+  if ! snap_installed && port_in_use 80; then
+    NC_HTTP_PORT="$(random_free_port)" ||
+      die "Cổng 80 đang bận và không tìm được cổng thay thế."
+    log "WARN" "Cổng 80 đang bận; dùng cổng HTTP ngẫu nhiên $NC_HTTP_PORT."
+    log "WARN" "Snap có thể vẫn cần cổng 80 lúc cài; nếu lỗi, dừng dịch vụ giữ cổng 80 rồi chạy lại."
+    return 0
+  fi
+
+  NC_HTTP_PORT=80
+  log "INFO" "Cổng HTTP: 80 (mặc định)."
+}
+
+# URL công khai của Nextcloud, tự thêm cổng khi khác 80.
+nextcloud_url() {
+  local host="${1:-${SERVER_IP:-localhost}}"
+  if [[ -z "$NC_HTTP_PORT" || "$NC_HTTP_PORT" == "80" ]]; then
+    printf 'http://%s' "$host"
+  else
+    printf 'http://%s:%s' "$host" "$NC_HTTP_PORT"
+  fi
+}
+
+# URL nội bộ dùng cho kiểm tra status.php.
+nextcloud_local_url() {
+  if [[ -z "$NC_HTTP_PORT" || "$NC_HTTP_PORT" == "80" ]]; then
+    printf 'http://127.0.0.1'
+  else
+    printf 'http://127.0.0.1:%s' "$NC_HTTP_PORT"
+  fi
+}
+
 # Dừng nếu filesystem chứa đường dẫn không đủ MIN_FREE_MB.
 check_space() {
   local label="$1" mb
@@ -217,9 +303,7 @@ preflight_environment() {
     fi
   fi
 
-  if ! snap_installed && port_in_use 80; then
-    die "Cổng 80 đang được dùng bởi dịch vụ khác. Dừng Apache/Nginx cũ rồi chạy lại."
-  fi
+  resolve_http_port
 
   [[ "$ADMIN_USER" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] ||
     die "NEXTCLOUD_ADMIN_USER không hợp lệ: $ADMIN_USER."
@@ -288,6 +372,36 @@ install_nextcloud() {
   log "INFO" "Đang cài Nextcloud Snap; tiến độ hiển thị bên dưới."
   NEXTCLOUD_INSTALLED_BY_SCRIPT=1
   snap_run install nextcloud
+}
+
+# Áp dụng cổng HTTP cho Nextcloud Snap (chỉ đổi khi khác 80).
+configure_http_port() {
+  local current=""
+  [[ -n "$NC_HTTP_PORT" ]] || die "Chưa xác định được cổng HTTP."
+
+  if [[ "$NC_HTTP_PORT" == "80" ]]; then
+    log "INFO" "Giữ cổng HTTP mặc định 80."
+    return 0
+  fi
+
+  current="$(as_root snap get nextcloud ports.http 2>/dev/null || true)"
+  if [[ "$current" == "$NC_HTTP_PORT" ]] && port_in_use "$NC_HTTP_PORT"; then
+    log "INFO" "Cổng HTTP $NC_HTTP_PORT đang hoạt động."
+    return 0
+  fi
+  if [[ "$current" != "$NC_HTTP_PORT" ]]; then
+    log "INFO" "Đặt Nextcloud HTTP port=$NC_HTTP_PORT."
+    as_root snap set nextcloud ports.http="$NC_HTTP_PORT" ||
+      die "Không đặt được cổng HTTP $NC_HTTP_PORT."
+  fi
+
+  # snap set có thể chưa restart Apache; restart và chờ cổng thực sự mở.
+  as_root snap restart nextcloud.apache >/dev/null 2>&1 || true
+  for _ in {1..30}; do
+    port_in_use "$NC_HTTP_PORT" && return 0
+    sleep 1
+  done
+  die "Apache chưa lắng nghe cổng $NC_HTTP_PORT sau 30 giây; kiểm tra: snap services nextcloud."
 }
 
 # Chụp trạng thái trước khi thay đổi để có thể hoàn tác nếu quá trình cài lỗi.
@@ -1223,7 +1337,8 @@ write_credentials() {
   (
     umask 077
     {
-      printf 'Nextcloud  : http://%s\n' "${SERVER_IP:-localhost}"
+      printf 'Nextcloud  : %s\n' "$(nextcloud_url "${SERVER_IP:-localhost}")"
+      printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
       printf 'Storage    : S3 primary (objectstore)\n'
       printf 'Admin user : %s\n' "$ADMIN_USER"
       printf 'Admin pass : %s\n' "$ADMIN_PASS"
@@ -1500,7 +1615,8 @@ create_admin() {
   add_trusted_domain "$SERVER_IP"
 
   if [[ -z "$(as_root nextcloud.occ config:system:get overwrite.cli.url 2>/dev/null || true)" ]]; then
-    as_root nextcloud.occ config:system:set overwrite.cli.url --value="http://$SERVER_IP" ||
+    as_root nextcloud.occ config:system:set overwrite.cli.url \
+      --value="$(nextcloud_url "$SERVER_IP")" ||
       die "Không đặt được overwrite.cli.url."
   fi
 
@@ -1518,11 +1634,11 @@ verify_nextcloud() {
   [[ -n "$NC_VERSION" ]] || NC_VERSION="không rõ"
 
   if command -v curl >/dev/null 2>&1; then
-    curl -fsS --max-time 10 "http://127.0.0.1/status.php" >/dev/null ||
+    curl -fsS --max-time 10 "$(nextcloud_local_url)/status.php" >/dev/null ||
       log "WARN" "Chưa gọi được status.php; kiểm tra: snap services nextcloud."
   fi
 
-  log "INFO" "Nextcloud $NC_VERSION sẵn sàng với S3 primary tại http://$SERVER_IP"
+  log "INFO" "Nextcloud $NC_VERSION sẵn sàng với S3 primary tại $(nextcloud_url "$SERVER_IP")"
 }
 
 # Chạy một bước, đo thời gian theo mili-giây và lưu vào báo cáo cuối.
@@ -1571,7 +1687,7 @@ RequestTimeTooSkewed|clock skew=>Đồng bộ giờ hệ thống bằng NTP rồ
 Could not resolve host|Name or service not known|endpoint=>Kiểm tra hostname/endpoint S3 và DNS.
 SSL|certificate|TLS=>Kiểm tra use_ssl, cổng và chứng chỉ của endpoint S3.
 too early for operation|not yet seeded=>snapd chưa seed xong; chờ 1-2 phút rồi chạy lại.
-address already in use|Could not bind|bind.*:80=>Cổng 80 đang bị chiếm; dừng Apache/Nginx khác rồi chạy lại.
+address already in use|Could not bind|bind.*:(80|443)=>Cổng HTTP đang bị chiếm; dừng dịch vụ khác hoặc dùng NEXTCLOUD_HTTP_PORT/NEXTCLOUD_RANDOM_PORT=1.
 No space left on device|ENOSPC=>Giải phóng dung lượng trên /var rồi chạy lại.
 HINTS
   ((found)) || printf 'Gợi ý      : Xem 100 dòng log cuối để xác định nguyên nhân.\n'
@@ -1597,10 +1713,11 @@ print_summary() {
   fi
   printf 'Config     : %s\n' "$CONFIG_PHP"
   if [[ -n "$SERVER_IP" ]]; then
-    printf 'Địa chỉ    : http://%s\n' "$SERVER_IP"
+    printf 'Địa chỉ    : %s\n' "$(nextcloud_url "$SERVER_IP")"
   else
     printf 'Địa chỉ    : chưa xác định\n'
   fi
+  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
   if ((code == 0)) && [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
     printf 'Admin      : %s\n' "$ADMIN_USER"
     printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
@@ -1622,7 +1739,12 @@ print_summary() {
     if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
       printf 'Lưu tại    : %s\n' "$CRED_FILE"
       printf '%s\n' '----------------------------------------------------'
-      printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'
+      if [[ "$NC_HTTP_PORT" == "80" ]]; then
+        printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'
+      else
+        printf "HTTPS      : cần reverse proxy/domain; Let's Encrypt cần cổng 80/443 (đang dùng %s).\n" \
+          "$NC_HTTP_PORT"
+      fi
       printf 'Thêm domain: sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com\n'
     else
       printf '%s\n' '----------------------------------------------------'
@@ -1634,7 +1756,7 @@ print_summary() {
       printf '   thêm trusted_domains và hoàn tất cài đặt.\n'
       printf "   Muốn tự chọn mật khẩu: export NEXTCLOUD_ADMIN_PASS='MatKhauCuaBan'\n"
       printf '   trước khi chạy lại.\n'
-      printf '3. Mở http://%s\n' "${SERVER_IP:-<IP>}"
+      printf '3. Mở %s\n' "$(nextcloud_url "${SERVER_IP:-<IP>}")"
     fi
   else
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
@@ -1694,6 +1816,7 @@ main() {
   capture_initial_state
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
+  run_step "Cấu hình cổng HTTP" configure_http_port
   run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
   if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then

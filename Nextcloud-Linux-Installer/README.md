@@ -19,10 +19,51 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 - Ubuntu **22.04 / 24.04 / 26.04** (64-bit).
 - Quyền `root` hoặc user có `sudo`.
 - RAM tối thiểu khoảng **1 GB** (nên 2 GB nếu dùng nhiều app).
-- Trống cổng **80** (và 443 nếu bật HTTPS).
+- Cổng **80** trống nếu dùng mặc định (có thể đổi/ngẫu nhiên); 443 nếu bật HTTPS.
 - Dung lượng trống trên `/var` tối thiểu **2 GB** (nên 10 GB trở lên).
 
 Script tự cài `snapd` nếu máy chưa có.
+
+## Cổng HTTP (tùy chọn hoặc ngẫu nhiên)
+
+Cả hai installer mặc định dùng cổng 80. Có thể chọn cổng cố định hoặc để script
+chọn ngẫu nhiên:
+
+```bash
+# Cổng cố định
+NEXTCLOUD_HTTP_PORT=8080 bash install-nextcloud.sh
+
+# Cổng ngẫu nhiên chưa bị chiếm (dải 20000-59999)
+NEXTCLOUD_RANDOM_PORT=1 bash install-nextcloud.sh
+```
+
+Nếu cổng 80 đang bận và chưa cài Nextcloud Snap, script tự chọn cổng ngẫu
+nhiên thay vì dừng. Cổng đã chọn được dùng trong URL tổng kết,
+`overwrite.cli.url`, file credentials và kiểm tra `status.php`. Chạy lại script
+mà không đặt biến cổng sẽ giữ cổng hiện có trong Snap.
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NEXTCLOUD_HTTP_PORT` | — | Cổng HTTP cố định (1-65535) |
+| `NEXTCLOUD_RANDOM_PORT` | `0` | `1` để chọn cổng trống ngẫu nhiên |
+
+`NEXTCLOUD_HTTP_PORT` là cổng web của Nextcloud, không liên quan
+`NEXTCLOUD_S3_PORT` (cổng endpoint S3).
+
+Lưu ý:
+
+- Mở cổng trên firewall nếu cần truy cập từ máy khác, ví dụ
+  `sudo ufw allow 8080/tcp`.
+- `nextcloud.enable-https lets-encrypt` chỉ hoạt động với cổng 80/443; nếu dùng
+  cổng khác, cần reverse proxy hoặc domain trỏ đúng cổng.
+- Snap có thể vẫn cần cổng 80 trong lúc cài. Nếu cài lỗi vì cổng 80 bận, dừng
+  dịch vụ đang giữ cổng 80 rồi chạy lại.
+- Có thể đổi sau khi cài:
+
+```bash
+sudo snap set nextcloud ports.http=8080
+sudo snap restart nextcloud.apache
+```
 
 ## Cài mặc định — S3 External Storage tùy chọn
 
@@ -236,22 +277,23 @@ không tạo admin.
 
 ## Script `install-nextcloud.sh` làm gì (S3 External)
 
-1. Kiểm tra Ubuntu, kiến trúc, dung lượng, RAM và cổng 80.
+1. Kiểm tra Ubuntu, kiến trúc, dung lượng, RAM và cổng HTTP.
 2. Cài `snapd` nếu thiếu và chờ snapd sẵn sàng.
 3. Cài snap `nextcloud` và hiển thị tiến độ tải/cài trực tiếp trên màn hình.
-4. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
-5. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
-6. Đặt `overwrite.cli.url` theo IP.
-7. Bật sẵn **External Storage** (`files_external`).
-8. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
-9. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
-10. Xác minh bằng `nextcloud.occ status` và `status.php`.
+4. Áp dụng cổng HTTP cố định/ngẫu nhiên nếu khác 80.
+5. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
+6. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
+7. Đặt `overwrite.cli.url` theo IP và cổng đang dùng.
+8. Bật sẵn **External Storage** (`files_external`).
+9. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
+10. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
+11. Xác minh bằng `nextcloud.occ status` và `status.php`.
 
 ## Kết quả của `install-nextcloud.sh` (S3 External)
 
 Sau khi chạy xong, script in:
 
-- Địa chỉ truy cập: `http://<IP-máy-chủ>`
+- Địa chỉ truy cập: `http://<IP-máy-chủ>` hoặc kèm `:port` nếu không dùng cổng 80
 - Tài khoản admin và mật khẩu (chỉ hiện một lần)
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
@@ -277,6 +319,9 @@ Trỏ domain về IP máy chủ trước, sau đó:
 ```bash
 sudo nextcloud.enable-https lets-encrypt
 ```
+
+Lệnh trên cần Nextcloud đang dùng cổng 80/443. Nếu đã đổi cổng HTTP, hãy dùng
+reverse proxy hoặc trả cổng về 80 trước khi xin chứng chỉ.
 
 Hoặc dùng chứng chỉ tự ký để thử:
 
@@ -534,5 +579,5 @@ sudo tail -F /var/log/nextcloud-uninstaller/latest.log
 ```
 
 Khi lỗi, script in bước thất bại, mã thoát, đường dẫn log và gợi ý khắc phục
-cho các lỗi thường gặp (snapd chưa seed, cổng 80 bận, hết dung lượng, DNS,
+cho các lỗi thường gặp (snapd chưa seed, cổng HTTP bận, hết dung lượng, DNS,
 thiếu RAM).
