@@ -9,6 +9,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 |---|---|---|---|
 | `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
+| `migrate-s3-external-to-primary.sh` | **Chuyển đổi** | S3 Primary | Chuyển instance local + S3 External hiện có sang `objectstore` |
 
 > Không dùng `install-nextcloud-s3.sh` cho instance đã có dữ liệu. Primary
 > Storage phải được chọn ngay từ lúc cài mới.
@@ -357,7 +358,57 @@ Vì vậy:
 - **Primary**: dữ liệu file chính nằm trên S3; bucket phải dành riêng cho
   instance Nextcloud đó và không được dùng chung với instance khác.
 - Không chuyển một instance đang có dữ liệu sang Primary Storage bằng cách
-  sửa `config.php` thủ công.
+  sửa `config.php` thủ công. Dùng script migration bên dưới để có backup,
+  maintenance mode và chuyển cache/file theo đúng storage API.
+
+### Chuyển từ S3 External sang S3 Primary
+
+Dùng script riêng:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/migrate-s3-external-to-primary.sh |
+  bash -s -- --dry-run
+```
+
+Script này dành cho instance đã cài bằng `install-nextcloud.sh`, trong đó mount
+S3 được tạo global tại `/S3`. Nó thực hiện:
+
+1. Backup bằng `nextcloud.export` và sao lưu `config.php`.
+2. Bật maintenance mode.
+3. Chuyển các cây `files`, `files_versions`, `files_trashbin` và `uploads` từ
+   local primary sang S3 primary.
+4. Chép nội dung mount global `/S3` vào thư mục `/S3` của
+   `NEXTCLOUD_MIGRATION_OWNER_USER` (mặc định `admin`).
+5. Xóa cấu hình mount `files_external`, nhưng **không xóa object nguồn S3**.
+
+Sau khi dry-run đạt, chạy với cấu hình S3 đích:
+
+```bash
+sudo env \
+  NEXTCLOUD_S3_BUCKET='nextcloud-primary' \
+  NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID' \
+  NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY' \
+  NEXTCLOUD_S3_HOSTNAME='s3.example.com' \
+  NEXTCLOUD_S3_REGION='HN' \
+  NEXTCLOUD_S3_PORT='443' \
+  NEXTCLOUD_S3_USE_SSL='true' \
+  NEXTCLOUD_S3_PATH_STYLE='true' \
+  NEXTCLOUD_S3_SIGNATURE='v2' \
+  NEXTCLOUD_MIGRATION_OWNER_USER='admin' \
+  bash migrate-s3-external-to-primary.sh --apply --yes
+```
+
+Có thể chỉ định thư mục backup riêng:
+
+```bash
+NEXTCLOUD_MIGRATION_BACKUP_DIR=/mnt/backup/nextcloud-migration
+```
+
+> Không chạy đồng thời người dùng upload/chỉnh sửa file. Nếu lỗi sau khi
+> migration đã bắt đầu, script giữ maintenance mode để bảo vệ dữ liệu; khôi
+> phục theo backup được in trong log. Object cũ của S3 External được giữ lại
+> để kiểm tra và dọn thủ công sau khi xác nhận migration thành công.
 
 ### Cấu hình khác
 
