@@ -1601,6 +1601,10 @@ print_summary() {
   else
     printf 'Địa chỉ    : chưa xác định\n'
   fi
+  if ((code == 0)) && [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
+    printf 'Admin      : %s\n' "$ADMIN_USER"
+    printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
+  fi
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if [[ -e "$LOG_LATEST" ]]; then
@@ -1616,8 +1620,6 @@ print_summary() {
 
   if ((code == 0)); then
     if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
-      printf 'Admin      : %s\n' "$ADMIN_USER"
-      printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
       printf 'Lưu tại    : %s\n' "$CRED_FILE"
       printf '%s\n' '----------------------------------------------------'
       printf 'HTTPS      : sudo nextcloud.enable-https lets-encrypt\n'

@@ -562,6 +562,14 @@ print_summary() {
   else
     printf 'Địa chỉ    : chưa xác định\n'
   fi
+  if ((code == 0)); then
+    printf 'Admin      : %s\n' "$ADMIN_USER"
+    if ((NEW_INSTALL)); then
+      printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
+    else
+      printf 'Mật khẩu   : giữ nguyên (đã cấu hình trước đó)\n'
+    fi
+  fi
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if [[ -e "$LOG_LATEST" ]]; then
@@ -576,12 +584,8 @@ print_summary() {
   fi
 
   if ((code == 0)); then
-    printf 'Admin      : %s\n' "$ADMIN_USER"
     if ((NEW_INSTALL)); then
-      printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
       printf 'Lưu tại    : %s\n' "$CRED_FILE"
-    else
-      printf 'Mật khẩu   : giữ nguyên (đã cấu hình trước đó)\n'
     fi
     printf 'Dữ liệu    : /var/snap/nextcloud/common/nextcloud/data\n'
     if ((EXTERNAL_STORAGE)); then
