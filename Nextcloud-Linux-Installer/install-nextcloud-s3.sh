@@ -53,6 +53,7 @@ LAST_ERROR=""
 SERVER_IP=""
 NC_VERSION=""
 NC_HTTP_PORT=""
+FIREWALL_NOTE=""
 REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
 RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-1}"
 RANDOM_PORT_EXPLICIT="${NEXTCLOUD_RANDOM_PORT+x}"
@@ -470,6 +471,26 @@ configure_http_port() {
     sleep 1
   done
   die "Apache chưa lắng nghe cổng $NC_HTTP_PORT sau 30 giây; kiểm tra: snap services nextcloud."
+}
+
+# Cho phép truy cập HTTP qua UFW nếu UFW đã được cài.
+# Không tự bật UFW vì việc đó có thể làm mất kết nối SSH hiện tại.
+allow_http_firewall() {
+  [[ -n "$NC_HTTP_PORT" ]] || die "Chưa xác định được cổng HTTP để mở firewall."
+
+  if ! command -v ufw >/dev/null 2>&1; then
+    FIREWALL_NOTE="không có UFW; không cần mở cổng"
+    log "INFO" "Không tìm thấy UFW; bỏ qua bước mở firewall cho cổng $NC_HTTP_PORT."
+    return 0
+  fi
+
+  log "INFO" "Cho phép TCP/$NC_HTTP_PORT qua UFW."
+  if as_root ufw allow "$NC_HTTP_PORT/tcp"; then
+    FIREWALL_NOTE="đã mở TCP/$NC_HTTP_PORT trên UFW"
+  else
+    FIREWALL_NOTE="CHƯA mở được; chạy: sudo ufw allow $NC_HTTP_PORT/tcp"
+    log "WARN" "Không mở được TCP/$NC_HTTP_PORT qua UFW; mở thủ công: sudo ufw allow $NC_HTTP_PORT/tcp"
+  fi
 }
 
 # Chụp trạng thái trước khi thay đổi để có thể hoàn tác nếu quá trình cài lỗi.
@@ -1786,6 +1807,7 @@ print_summary() {
     printf 'Địa chỉ    : chưa xác định\n'
   fi
   printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   if ((code == 0)) && [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then
     printf 'Admin      : %s\n' "$ADMIN_USER"
     printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
@@ -1885,6 +1907,7 @@ main() {
   run_step "Chuẩn bị snapd" snapd_ready
   run_step "Cài Nextcloud Snap" install_nextcloud
   run_step "Cấu hình cổng HTTP" configure_http_port
+  run_step "Mở firewall HTTP" allow_http_firewall
   run_step "Cấu hình S3 Primary Storage" prepare_primary_storage
 
   if [[ "$S3_MODE" == installed || "$S3_MODE" == configured ]]; then

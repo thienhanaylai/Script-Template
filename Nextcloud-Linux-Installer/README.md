@@ -110,8 +110,9 @@ danh sách mặc định của dịch vụ khác hoặc đang bận.
 
 Lưu ý:
 
-- Mở cổng trên firewall nếu cần truy cập từ máy khác, ví dụ
-  `sudo ufw allow 8080/tcp`.
+- Script tự chạy `ufw allow <cổng>/tcp` sau khi cấu hình cổng HTTP nếu máy có
+  UFW. Script không tự bật UFW để tránh mất kết nối SSH. Nếu bước này thất bại,
+  mở thủ công, ví dụ `sudo ufw allow 8080/tcp`.
 - `nextcloud.enable-https lets-encrypt` chỉ hoạt động với cổng 80/443; nếu dùng
   cổng khác, cần reverse proxy hoặc domain trỏ đúng cổng.
 - Snap có thể vẫn cần cổng 80 trong lúc cài. Nếu bước cài Snap lỗi vì cổng 80
@@ -244,6 +245,7 @@ dừng và không tạo admin.
 
 Sau đó script tự:
 
+- mở cổng HTTP trên UFW nếu UFW đã được cài (không tự bật UFW);
 - tạo admin với mật khẩu ngẫu nhiên;
 - thêm `localhost` và IP máy chủ vào `trusted_domains`;
 - đặt `overwrite.cli.url`;
@@ -339,13 +341,14 @@ không tạo admin.
 2. Cài `snapd` nếu thiếu và chờ snapd sẵn sàng.
 3. Cài snap `nextcloud` và hiển thị tiến độ tải/cài trực tiếp trên màn hình.
 4. Áp dụng cổng HTTP cố định/ngẫu nhiên nếu khác 80.
-5. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
-6. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
-7. Đặt `overwrite.cli.url` theo IP và cổng đang dùng.
-8. Bật sẵn **External Storage** (`files_external`).
-9. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
-10. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
-11. Xác minh bằng `nextcloud.occ status` và `status.php`.
+5. Mở cổng HTTP trên UFW nếu UFW đã được cài (không tự bật UFW).
+6. Tạo admin `admin` với mật khẩu ngẫu nhiên (nếu chưa cài trước đó).
+7. Thêm `localhost` và IP máy chủ vào `trusted_domains`.
+8. Đặt `overwrite.cli.url` theo IP và cổng đang dùng.
+9. Bật sẵn **External Storage** (`files_external`).
+10. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
+11. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
+12. Xác minh bằng `nextcloud.occ status` và `status.php`.
 
 ## Kết quả của `install-nextcloud.sh` (S3 External)
 
@@ -597,6 +600,9 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Thông tin S3 chỉ dùng khi tạo mount, không được ghi vào file credentials.
 - Biến S3 (`bucket`, `key`, `secret`, `port`, `hostname`, `mount`) được kiểm
   tra trước khi cài snap để tránh cài xong mới báo lỗi.
+- Cả hai installer tự mở cổng HTTP trên UFW nếu UFW đã được cài. Script không
+  tự bật UFW và không làm gián đoạn SSH; nếu chưa mở được, tổng kết in lệnh
+  `sudo ufw allow <cổng>/tcp` để chạy thủ công.
 - Với S3 primary, script sao lưu `config.php` thành
   `config.php.bak.<timestamp>` trước khi thêm `objectstore`, và đọc/ghi file
   qua `sudo` nên vẫn chạy được bằng user thường.
