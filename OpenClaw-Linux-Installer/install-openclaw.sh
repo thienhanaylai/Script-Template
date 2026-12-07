@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # Trình cài OpenClaw một lệnh cho Linux.
-# Cài openclaw@latest bằng npm, không hỏi lựa chọn, không chạy onboarding.
+# Cài openclaw@latest bằng npm, không hỏi lựa chọn, không chạy onboarding,
+# cấu hình Gateway và cài Control UI service.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
@@ -37,6 +38,13 @@ STARTED_AT="$(now_ms)"
 TARGET_VERSION="latest" # luôn cài bản mới nhất
 MIN_FREE_MB=768         # dung lượng trống tối thiểu
 WARN_MEMORY_MB=768      # cảnh báo khi RAM + swap thấp hơn
+GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
+GATEWAY_BIND="${OPENCLAW_GATEWAY_BIND:-lan}"
+GATEWAY_HOST="${OPENCLAW_PUBLIC_HOST:-}"
+GATEWAY_URL=""
+GATEWAY_AUTH_MODE=""
+GATEWAY_SECRET=""
+GATEWAY_CREDENTIAL_FILE=""
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -363,6 +371,148 @@ verify_openclaw() {
   log "INFO" "OpenClaw hợp lệ: $version ($(command -v openclaw))"
 }
 
+# Đọc lại secret đã lưu từ lần chạy trước để không đổi mật khẩu ngoài ý muốn.
+# Không dùng `config get` vì OpenClaw luôn che secret khi đọc config.
+load_stored_gateway_credentials() {
+  local file="${OPENCLAW_CREDENTIAL_FILE:-$HOME/.openclaw/control-ui-credentials.txt}" mode secret
+  [[ -r "$file" ]] || return 1
+  mode="$(sed -n 's/^Auth mode[[:space:]]*:[[:space:]]*//p' "$file" | head -n 1)"
+  secret="$(sed -n 's/^Gateway secret[[:space:]]*:[[:space:]]*//p' "$file" | head -n 1)"
+  [[ -n "$secret" ]] || return 1
+  case "$mode" in
+    token | password) ;;
+    *) mode="password" ;;
+  esac
+  GATEWAY_AUTH_MODE="$mode"
+  GATEWAY_SECRET="$secret"
+  return 0
+}
+
+# Xác định IPv4 để tạo link Control UI.
+detect_gateway_host() {
+  local host=""
+  if [[ -n "$GATEWAY_HOST" ]]; then
+    printf '%s' "$GATEWAY_HOST"
+    return 0
+  fi
+  if [[ "$GATEWAY_BIND" == loopback ]]; then
+    printf '127.0.0.1'
+    return 0
+  fi
+  host="$(ip -4 route get 1.1.1.1 2>/dev/null |
+    awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+  if [[ -z "$host" ]]; then
+    host="$(hostname -I 2>/dev/null |
+      awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }}')"
+  fi
+  [[ -n "$host" ]] || host="127.0.0.1"
+  printf '%s' "$host"
+}
+
+# Tạo shared secret mạnh cho Gateway password.
+random_gateway_secret() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 24
+  else
+    od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
+  fi
+}
+
+# Kiểm tra cấu hình Gateway trước khi ghi.
+validate_gateway_config() {
+  [[ "$GATEWAY_PORT" =~ ^[0-9]+$ ]] ||
+    die "OPENCLAW_GATEWAY_PORT phải là số: $GATEWAY_PORT."
+  ((10#$GATEWAY_PORT >= 1024 && 10#$GATEWAY_PORT <= 65535)) ||
+    die "OPENCLAW_GATEWAY_PORT phải trong khoảng 1024-65535: $GATEWAY_PORT."
+  case "$GATEWAY_BIND" in
+    loopback | lan | tailnet | auto) ;;
+    *) die "OPENCLAW_GATEWAY_BIND không hợp lệ: $GATEWAY_BIND." ;;
+  esac
+}
+
+# Cấu hình Gateway local và Control UI bằng config CLI chính thức.
+configure_gateway() {
+  validate_gateway_config
+  GATEWAY_HOST="$(detect_gateway_host)"
+  GATEWAY_URL="http://${GATEWAY_HOST}:${GATEWAY_PORT}/"
+
+  if [[ -n "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
+    GATEWAY_AUTH_MODE="token"
+    GATEWAY_SECRET="$OPENCLAW_GATEWAY_TOKEN"
+  elif [[ -n "${OPENCLAW_GATEWAY_PASSWORD:-}" ]]; then
+    GATEWAY_AUTH_MODE="password"
+    GATEWAY_SECRET="$OPENCLAW_GATEWAY_PASSWORD"
+  elif load_stored_gateway_credentials; then
+    log "INFO" "Dùng lại Gateway secret đã lưu trong file credentials."
+  else
+    GATEWAY_AUTH_MODE="password"
+    GATEWAY_SECRET="$(random_gateway_secret)"
+  fi
+  [[ -n "$GATEWAY_SECRET" ]] || die "Không tạo được Gateway secret."
+
+  log "INFO" "Cấu hình Gateway Control UI tại $GATEWAY_URL ($GATEWAY_BIND)."
+  openclaw config set gateway.mode local >/dev/null
+  openclaw config set gateway.port "$GATEWAY_PORT" >/dev/null
+  openclaw config set gateway.bind "$GATEWAY_BIND" >/dev/null
+  openclaw config set gateway.auth.mode "$GATEWAY_AUTH_MODE" >/dev/null
+  if [[ "$GATEWAY_AUTH_MODE" == token ]]; then
+    openclaw config set gateway.auth.token "$GATEWAY_SECRET" >/dev/null
+    openclaw config unset gateway.auth.password >/dev/null 2>&1 || true
+  else
+    openclaw config set gateway.auth.password "$GATEWAY_SECRET" >/dev/null
+    openclaw config unset gateway.auth.token >/dev/null 2>&1 || true
+  fi
+  openclaw config set gateway.controlUi.enabled true >/dev/null
+
+  openclaw config validate >/dev/null ||
+    die "Cấu hình Gateway không hợp lệ; chạy: openclaw config validate."
+}
+
+# Lưu thông tin truy cập trong file chỉ user hiện tại đọc được.
+write_gateway_credentials() {
+  local file="${OPENCLAW_CREDENTIAL_FILE:-$HOME/.openclaw/control-ui-credentials.txt}"
+  mkdir -p "$(dirname "$file")"
+  (
+    umask 077
+    {
+      printf 'Control UI : %s\n' "$GATEWAY_URL"
+      printf 'Auth mode  : %s\n' "$GATEWAY_AUTH_MODE"
+      printf 'Gateway secret: %s\n' "$GATEWAY_SECRET"
+      printf 'Created    : %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    } >"$file"
+    chmod 600 "$file"
+  ) || die "Không ghi được thông tin Control UI: $file."
+  GATEWAY_CREDENTIAL_FILE="$file"
+}
+
+# Cài và khởi động Gateway service theo cơ chế chính thức của OpenClaw.
+install_gateway_service() {
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  # Giữ service chạy sau khi đóng SSH (systemd user + linger).
+  if command -v loginctl >/dev/null 2>&1; then
+    run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
+      log "WARN" "Không bật được linger; Gateway có thể dừng khi đóng phiên SSH."
+  fi
+  openclaw gateway install --force ||
+    die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
+  openclaw gateway start ||
+    die "Không khởi động được Gateway service."
+}
+
+# Chờ Gateway trả lời để xác nhận Control UI đã sẵn sàng.
+verify_gateway() {
+  local status=""
+  for _ in {1..20}; do
+    if status="$(openclaw gateway status --require-rpc 2>&1)"; then
+      log "INFO" "Gateway Control UI đã sẵn sàng: $GATEWAY_URL"
+      return 0
+    fi
+    sleep 1
+  done
+  printf '%s\n' "$status" >&2
+  die "Gateway chưa sẵn sàng sau 20 giây; kiểm tra: openclaw gateway status."
+}
+
 # ===== 9. Đo thời gian từng bước =====
 # Chạy một bước, đo thời gian theo mili-giây và ghi nhận bước lỗi nếu thất bại.
 run_step() {
@@ -439,11 +589,31 @@ print_summary() {
   printf 'Node.js    : %s\n' "$(ver_or node node --version)"
   printf 'npm        : %s\n' "$(ver_or npm npm --version)"
   printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
+  if [[ -n "$GATEWAY_URL" ]]; then
+    printf 'Control UI : %s\n' "$GATEWAY_URL"
+    printf 'Tài khoản  : Gateway operator (không có username)\n'
+    if [[ -n "$GATEWAY_SECRET" ]]; then
+      printf 'Mật khẩu   : %s\n' "$GATEWAY_SECRET"
+    fi
+  fi
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
 
   if ((code == 0)); then
     printf 'Onboarding : Không chạy\n'
+    if [[ -n "$GATEWAY_CREDENTIAL_FILE" ]]; then
+      printf 'Lưu truy cập: %s\n' "$GATEWAY_CREDENTIAL_FILE"
+    fi
+    if [[ "$GATEWAY_BIND" == loopback ]]; then
+      printf 'Truy cập   : ssh -N -L %s:127.0.0.1:%s user@server\n' \
+        "$GATEWAY_PORT" "$GATEWAY_PORT"
+    else
+      printf 'Bảo mật    : HTTP không mã hóa; chỉ mở port %s trong LAN tin cậy hoặc đặt sau HTTPS/Tailscale.\n' \
+        "$GATEWAY_PORT"
+    fi
+    if ((EUID == 0)); then
+      printf 'Lưu ý      : OpenClaw đang chạy bằng root; nên cài lại bằng user thường khi dùng lâu dài.\n'
+    fi
   else
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
@@ -497,6 +667,10 @@ main() {
   refresh_path
   run_step "Xác minh Node.js" verify_node
   run_step "Xác minh OpenClaw" verify_openclaw
+  run_step "Cấu hình Control UI" configure_gateway
+  run_step "Lưu thông tin Control UI" write_gateway_credentials
+  run_step "Cài Gateway service" install_gateway_service
+  run_step "Xác minh Gateway" verify_gateway
 }
 
 main

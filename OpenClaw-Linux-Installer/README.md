@@ -1,12 +1,14 @@
 # OpenClaw + Node.js — Linux Quick Installer
 
-Script tự động chuẩn bị hệ thống, cài Node.js LTS và OpenClaw, sau đó kiểm tra
-kết quả. Thời gian được đo theo mili-giây; dưới 1 giây hiển thị `ms`, từ 1
-giây trở lên được làm tròn dạng `x.xs` và ghi vào log tự động.
+Script tự động chuẩn bị hệ thống, cài Node.js LTS và OpenClaw, cấu hình Gateway
+Control UI, cài service chạy nền và kiểm tra kết quả. Thời gian được đo theo
+mili-giây; dưới 1 giây hiển thị `ms`, từ 1 giây trở lên được làm tròn dạng
+`x.xs` và ghi vào log tự động.
 
 Script chỉ cài `openclaw@latest` theo phương thức npm. Installer chính thức luôn
-được gọi với `--no-prompt --no-onboard`, nên không hiện màn hình lựa chọn,
-không chạy onboarding và không cài Gateway daemon.
+được gọi với `--no-prompt --no-onboard`, nên không hiện màn hình lựa chọn và
+không chạy onboarding. Script này tự cấu hình Gateway và cài Control UI service
+sau bước cài CLI.
 
 ## Hệ điều hành
 
@@ -33,14 +35,64 @@ Chạy bằng user sẽ sử dụng OpenClaw, **không thêm `sudo`**. Script s�
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
 ```
 
-Script không nhận tùy chọn cài đặt và luôn dùng cấu hình cố định:
+Script không nhận tham số dòng lệnh; phần cài đặt dùng cấu hình cố định, riêng
+Gateway có thể đổi bằng biến môi trường:
 
 - OpenClaw `latest`.
 - Cài bằng npm.
 - Không hiện câu hỏi lựa chọn.
 - Không chạy onboarding.
-- Không cài Gateway daemon.
+- Cài Gateway service bằng `openclaw gateway install`.
+- Dùng lại Gateway password đã lưu; nếu chưa có thì tạo mật khẩu ngẫu nhiên.
+- In URL Control UI, thông tin operator và password sau khi cài.
 - Tự lưu log vào thư mục mặc định.
+
+> OpenClaw Control UI không có tài khoản admin/password như Nextcloud. Nó dùng
+> Gateway token hoặc password; dòng `Tài khoản` trong kết quả chỉ giải thích
+> rằng đây là quyền Gateway operator, không phải username để đăng nhập.
+
+### Cấu hình Control UI
+
+Mặc định script dùng:
+
+- Port Gateway: `18789`.
+- Bind: `lan` để có thể truy cập bằng IP máy chủ.
+- Auth: password ngẫu nhiên 48 ký tự hex.
+
+Có thể thay đổi trước khi chạy:
+
+```bash
+OPENCLAW_GATEWAY_PORT=29443 \
+OPENCLAW_PUBLIC_HOST=cloud.example.com \
+OPENCLAW_GATEWAY_BIND=lan \
+bash install-openclaw.sh
+```
+
+Hoặc dùng bind an toàn chỉ trên localhost:
+
+```bash
+OPENCLAW_GATEWAY_BIND=loopback bash install-openclaw.sh
+```
+
+Khi dùng `loopback`, mở Control UI qua SSH tunnel:
+
+```bash
+ssh -N -L 18789:127.0.0.1:18789 user@server
+```
+
+Sau đó mở `http://127.0.0.1:18789/` trên máy cá nhân và nhập Gateway password
+được in trong tổng kết. Không mở port Gateway công khai nếu không cần; khi dùng
+`lan`, chỉ cho phép port đã chọn từ mạng tin cậy bằng firewall.
+
+Script không tự mở firewall. Nếu thật sự cần truy cập từ máy khác và đã hiểu rủi
+ro HTTP không mã hóa:
+
+```bash
+sudo ufw allow 18789/tcp
+```
+
+Khi chạy bằng `root`, Gateway service và file credentials thuộc tài khoản root.
+Nên chạy installer bằng user thường sẽ dùng OpenClaw lâu dài.
 
 ## Kiểm tra lỗi cài đặt
 
@@ -77,6 +129,8 @@ Cuối mỗi lần chạy, script luôn in:
 
 - Trạng thái
 - Phiên bản Node.js, npm và OpenClaw
+- Link Control UI, Gateway operator và Gateway password
+- Đường dẫn file credentials Control UI (`~/.openclaw/control-ui-credentials.txt`, quyền `600`)
 - Tổng thời gian (ms)
 - Thời gian từng bước trong log (ms)
 - Bước lỗi và lệnh lỗi (nếu có)
