@@ -2,9 +2,9 @@
 #
 # Trình cài Nextcloud Snap với LOCAL PRIMARY STORAGE và S3 EXTERNAL STORAGE tùy chọn.
 # Dữ liệu chính vẫn nằm trên local; S3 chỉ là mount ngoài qua app files_external.
-# Mặc định: không hỏi, tạo admin ngẫu nhiên, chạy HTTP cổng 80, cấu hình sau.
-# Có thể chọn cổng HTTP bằng NEXTCLOUD_HTTP_PORT hoặc ngẫu nhiên bằng
-# NEXTCLOUD_RANDOM_PORT=1; nếu cổng 80 bận, script tự chọn cổng ngẫu nhiên.
+# Mặc định: không hỏi, tạo admin ngẫu nhiên, chạy HTTP trên cổng ngẫu nhiên.
+# Có thể chọn cổng cố định bằng NEXTCLOUD_HTTP_PORT; đặt
+# NEXTCLOUD_RANDOM_PORT=0 để dùng cổng 80.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
@@ -55,7 +55,8 @@ EXTERNAL_STORAGE=0
 S3_MOUNT_POINT=""
 NC_HTTP_PORT=""
 REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
-RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-0}"
+RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-1}"
+RANDOM_PORT_EXPLICIT="${NEXTCLOUD_RANDOM_PORT+x}"
 # Cổng mặc định của dịch vụ phổ biến; không dùng cho cổng random.
 RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
 STEP_START=0
@@ -236,20 +237,22 @@ resolve_http_port() {
     return 0
   fi
 
+  if snap_installed; then
+    port="$(as_root snap get nextcloud ports.http 2>/dev/null || true)"
+    if [[ "$port" =~ ^[0-9]+$ ]] && ((10#$port >= 1 && 10#$port <= 65535)); then
+      if [[ -z "$RANDOM_PORT_EXPLICIT" || "$random_flag" == 0 ]]; then
+        NC_HTTP_PORT=$((10#$port))
+        log "INFO" "Giữ cổng HTTP hiện tại: $NC_HTTP_PORT."
+        return 0
+      fi
+    fi
+  fi
+
   if ((random_flag)); then
     NC_HTTP_PORT="$(random_free_port)" ||
       die "Không tìm được cổng HTTP trống sau 200 lần thử."
     log "INFO" "Cổng HTTP ngẫu nhiên: $NC_HTTP_PORT."
     return 0
-  fi
-
-  if snap_installed; then
-    port="$(as_root snap get nextcloud ports.http 2>/dev/null || true)"
-    if [[ "$port" =~ ^[0-9]+$ ]] && ((10#$port >= 1 && 10#$port <= 65535)); then
-      NC_HTTP_PORT=$((10#$port))
-      log "INFO" "Giữ cổng HTTP hiện tại: $NC_HTTP_PORT."
-      return 0
-    fi
   fi
 
   if ! snap_installed && port_in_use 80; then
@@ -261,7 +264,7 @@ resolve_http_port() {
   fi
 
   NC_HTTP_PORT=80
-  log "INFO" "Cổng HTTP: 80 (mặc định)."
+  log "INFO" "Cổng HTTP: 80 (NEXTCLOUD_RANDOM_PORT=0)."
 }
 
 # URL công khai của Nextcloud, tự thêm cổng khi khác 80.
