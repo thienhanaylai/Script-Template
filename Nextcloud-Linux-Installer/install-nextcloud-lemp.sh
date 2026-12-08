@@ -212,6 +212,11 @@ version_ge() {
   [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]
 }
 
+# Lấy major.minor để so mức hỗ trợ PHP (8.5.4 -> 8.5).
+php_minor() {
+  awk -F. '{ print $1 "." $2 }' <<<"$1"
+}
+
 # ===== 4. Cổng HTTP =====
 reserved_port() { [[ " $RESERVED_PORTS " == *" $1 "* ]]; }
 
@@ -380,14 +385,15 @@ dnf_try() {
 
 # Thêm repo PHP mới nếu distro không có PHP >= 8.3.
 prepare_php_repo() {
-  local candidate="" needs_repo=0
+  local candidate="" candidate_mm="" needs_repo=0
 
   if command -v php >/dev/null 2>&1; then
     candidate="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
+    candidate_mm="$(php_minor "$candidate")"
   fi
 
   if [[ -n "$candidate" ]]; then
-    if version_ge "$candidate" "8.3" && version_ge "8.5" "$candidate"; then
+    if version_ge "$candidate_mm" "8.3" && version_ge "8.5" "$candidate_mm"; then
       log "INFO" "PHP hệ thống đã đạt yêu cầu: $candidate."
       return 0
     fi
@@ -581,12 +587,13 @@ collect_php_version() {
 
 # Đảm bảo PHP sau cài đặt nằm trong khoảng Nextcloud hỗ trợ.
 verify_php_version() {
-  local v
+  local v mm
   v="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
   [[ -n "$v" ]] || die "Không tìm thấy PHP sau cài đặt."
-  version_ge "$v" "8.3" ||
+  mm="$(php_minor "$v")"
+  version_ge "$mm" "8.3" ||
     die "PHP $v thấp hơn 8.3. Cần thêm repo PHP mới hơn hoặc nâng OS."
-  version_ge "8.5" "$v" ||
+  version_ge "8.5" "$mm" ||
     die "PHP $v cao hơn 8.5; Nextcloud 35 chưa hỗ trợ. Cần hạ PHP hoặc dùng bản Nextcloud phù hợp."
   PHP_VERSION="$v"
 }
