@@ -50,8 +50,8 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
 
 > `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
-> hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả file của
-> Joomla, WordPress, backup hoặc instance Nextcloud khác.
+> hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả dữ liệu của
+> ứng dụng khác, file backup hoặc instance Nextcloud khác.
 
 <a id="so-sanh-phuong-an"></a>
 
@@ -64,8 +64,8 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 - Giữ local primary; Nextcloud chạy như bản cài chuẩn, dễ hiểu và dễ gỡ.
 - Dùng được **bucket đã có dữ liệu** với tên file thật; có thể quét bằng
   `files_external:scan`.
-- Không cần bucket độc quyền — có thể dùng chung với Joomla, WordPress, backup
-  nếu đặt prefix riêng.
+- Không cần bucket độc quyền — có thể dùng chung với ứng dụng khác hoặc file
+  backup nếu đặt prefix riêng.
 - Thêm, bớt hoặc đổi mount bất cứ lúc nào mà không phải cài lại.
 - Có thể mount nhiều bucket và gán theo user/nhóm.
 - Dữ liệu vẫn đọc được bằng công cụ S3 bên ngoài nếu có quyền.
