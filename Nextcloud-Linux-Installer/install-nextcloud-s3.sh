@@ -1612,7 +1612,7 @@ PHP
   as_root rm -f "$script"
   case "$out" in
     *BUCKET_NOT_EMPTY*)
-      LAST_ERROR="Bucket đã có object. Primary Storage chỉ dùng bucket mới, hoàn toàn trống; hãy tạo hoặc dùng bucket khác."
+      LAST_ERROR="Bucket đã có object. Primary Storage chỉ dùng bucket mới, hoàn toàn trống; hãy tạo hoặc dùng bucket khác. Nếu đây là bucket Primary cũ, đừng cài mới: khôi phục database/config cũ bằng 'sudo nextcloud.import <bản-export>' để dùng lại bucket đó."
       log "ERROR" "$LAST_ERROR"
       return 1
       ;;

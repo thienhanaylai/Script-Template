@@ -10,6 +10,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 - [Cổng HTTP (tùy chọn hoặc ngẫu nhiên)](#cong-http)
 - [Cài mặc định — S3 External Storage tùy chọn](#cai-mac-dinh)
 - [Cài với S3 làm Primary Storage](#cai-s3-primary)
+  - [Đã có bucket Primary cũ thì sao?](#s3-primary-cu)
   - [Cách 1 — nhập cấu hình khi cài](#cai-s3-primary-cach-1)
   - [Đối chiếu S3 Browser](#doi-chieu-s3-browser)
   - [Non-Amazon hosted S3](#non-amazon-s3)
@@ -180,6 +181,41 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > trong bucket (tên thật như `Documents/a.pdf`) **không thể** được scan, import
 > hoặc nhận diện thành file Primary. Nếu bucket đã có dữ liệu, hãy tạo bucket
 > khác hoặc dùng `install-nextcloud.sh` với S3 External Storage.
+
+<a id="s3-primary-cu"></a>
+
+#### Đã có bucket Primary cũ thì sao?
+
+Nếu bucket đã từng là Primary của một instance Nextcloud, **không cài mới** để
+trỏ vào bucket đó. Tên file, cây thư mục, share, version… chỉ nằm trong database
+của instance cũ; bản thân bucket chỉ chứa các object `urn:oid:<fileid>` không
+đọc được nếu thiếu database.
+
+Khôi phục đúng cách là dùng bản backup của instance cũ:
+
+```bash
+sudo nextcloud.import /path/to/nextcloud-export.tar.gz
+```
+
+`nextcloud.import` khôi phục cả `config.php` (gồm `objectstore`) và database, nên
+bucket cũ được dùng lại nguyên trạng. Sau khi import, kiểm tra:
+
+```bash
+sudo nextcloud.occ status
+sudo nextcloud.occ files:scan --all
+```
+
+Nếu chỉ còn bucket mà **không còn database hoặc bản `nextcloud.export`**, dữ
+liệu không thể khôi phục thành tên file/thư mục. Khi đó hãy giữ bucket làm lưu
+trữ và cài instance mới với bucket khác, trống.
+
+Nếu lúc gỡ bạn dùng `--keep-data` (không purge), dữ liệu Snap có thể vẫn còn
+trong `/var/snap/nextcloud/common/nextcloud/`; kiểm tra trước khi cài lại:
+
+```bash
+sudo ls -la /var/snap/nextcloud/common/nextcloud
+sudo snap saved
+```
 
 <a id="cai-s3-primary-cach-1"></a>
 
