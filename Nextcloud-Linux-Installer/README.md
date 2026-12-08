@@ -191,26 +191,97 @@ trỏ vào bucket đó. Tên file, cây thư mục, share, version… chỉ nằ
 của instance cũ; bản thân bucket chỉ chứa các object `urn:oid:<fileid>` không
 đọc được nếu thiếu database.
 
-Khôi phục đúng cách là dùng bản backup của instance cũ:
+Khôi phục đúng cách là dùng bản backup của instance cũ.
+
+> `nextcloud.export` **không** copy object trên S3. Nó chỉ đóng gói database,
+> config, app và data local. Vì vậy phải giữ nguyên bucket; export/import chỉ
+> khôi phục phần metadata còn thiếu.
+
+##### 1. Export trước khi gỡ
+
+Chạy khi instance cũ còn hoạt động:
 
 ```bash
-sudo nextcloud.import /path/to/nextcloud-export.tar.gz
+sudo nextcloud.export
 ```
 
-`nextcloud.import` khôi phục cả `config.php` (gồm `objectstore`) và database, nên
-bucket cũ được dùng lại nguyên trạng. Sau khi import, kiểm tra:
+Mặc định tương đương `-abcd`: app, database, config, data. Kết quả nằm trong:
+
+```text
+/var/snap/nextcloud/common/backups/<timestamp>/
+```
+
+**Sao chép thư mục backup ra ngoài `/var/snap/nextcloud`** trước khi purge, vì
+`snap remove --purge` sẽ xoá luôn thư mục này:
+
+```bash
+sudo cp -a /var/snap/nextcloud/common/backups/<timestamp> \
+  /root/nextcloud-backup-<timestamp>
+```
+
+Nếu chỉ cần metadata (khuyến nghị cho S3 Primary), có thể export gọn hơn:
+
+```bash
+sudo nextcloud.export -abc   # app + database + config, bỏ data local
+```
+
+##### 2. Cài lại Snap
+
+```bash
+sudo snap install nextcloud
+```
+
+Không chạy `install-nextcloud-s3.sh`, không mở trang setup web và không tạo admin
+mới. `nextcloud.import` sẽ thay database và `config.php` bằng bản backup.
+
+##### 3. Import bản backup
+
+Đưa backup vào nơi Snap đọc được (phải nằm trong `common`/`current`, chủ sở hữu
+`root`):
+
+```bash
+sudo cp -a /root/nextcloud-backup-<timestamp> \
+  /var/snap/nextcloud/common/restore
+sudo chown -R root:root /var/snap/nextcloud/common/restore
+
+sudo nextcloud.import /var/snap/nextcloud/common/restore
+```
+
+`nextcloud.import` nhận **thư mục backup**, không phải file nén. Nó khôi phục
+database, `config.php` (gồm `objectstore` trỏ đúng bucket cũ) và data local; sau
+đó bucket có sẵn object được dùng lại, không cần bucket trống.
+
+Muốn bỏ qua data local (S3 Primary thường không cần):
+
+```bash
+sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
+```
+
+##### 4. Kiểm tra sau import
 
 ```bash
 sudo nextcloud.occ status
 sudo nextcloud.occ files:scan --all
+sudo nextcloud.occ files:object:list
 ```
 
-Nếu chỉ còn bucket mà **không còn database hoặc bản `nextcloud.export`**, dữ
-liệu không thể khôi phục thành tên file/thư mục. Khi đó hãy giữ bucket làm lưu
-trữ và cài instance mới với bucket khác, trống.
+Sau đó đăng nhập bằng tài khoản admin cũ. Nếu cần đổi cổng HTTP vì lần cài trước
+dùng cổng khác, đặt lại:
 
-Nếu lúc gỡ bạn dùng `--keep-data` (không purge), dữ liệu Snap có thể vẫn còn
-trong `/var/snap/nextcloud/common/nextcloud/`; kiểm tra trước khi cài lại:
+```bash
+sudo snap set nextcloud ports.http=24081
+sudo snap restart nextcloud.apache
+sudo ufw allow 24081/tcp
+```
+
+##### Nếu không còn backup
+
+Nếu chỉ còn bucket mà không còn database hoặc bản export, dữ liệu **không thể**
+khôi phục thành tên file/thư mục. Khi đó giữ bucket làm lưu trữ và cài instance
+mới với bucket khác, trống.
+
+Nếu lúc gỡ dùng `--keep-data` (không purge), kiểm tra dữ liệu còn lại trước khi
+cài lại:
 
 ```bash
 sudo ls -la /var/snap/nextcloud/common/nextcloud
@@ -636,7 +707,9 @@ Tổng kết của script luôn in dòng `Firewall` cho biết đã đóng cổn
 chưa đóng được, script in lệnh cần chạy thủ công.
 
 > Nếu cần sao lưu trước khi xóa, chạy `sudo nextcloud.export` khi Nextcloud còn
-> hoạt động.
+> hoạt động. Với **S3 Primary**, export không chứa object trên S3; xem
+> [Đã có bucket Primary cũ thì sao?](#s3-primary-cu) để backup/import đúng cách
+> và nhớ copy thư mục backup ra ngoài `/var/snap/nextcloud` trước khi purge.
 
 <a id="bien-moi-truong"></a>
 
@@ -663,7 +736,9 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Nextcloud Snap tự động cập nhật theo kênh stable.
 - Dữ liệu và cấu hình nằm trong `/var/snap/nextcloud/`.
 - Nên backup cả database lẫn thư mục dữ liệu. Snap có sẵn
-  `sudo nextcloud.export` và `sudo nextcloud.import` để hỗ trợ.
+  `sudo nextcloud.export` và `sudo nextcloud.import` để hỗ trợ. Với S3 Primary,
+  export chỉ chứa database/config chứ không chứa object trên S3; xem
+  [Đã có bucket Primary cũ thì sao?](#s3-primary-cu).
 - Script có thể chạy lại: nếu Nextcloud đã cài, script giữ nguyên tài khoản và
   chỉ bổ sung trusted domain còn thiếu.
 - App `files_external` được bật sẵn; nếu không dùng, tắt bằng
