@@ -35,21 +35,14 @@ sau bước cài CLI.
 
 ```mermaid
 flowchart TD
-    A["Chạy install-openclaw.sh"] --> B["Preflight<br/>HOME, quyền ghi, dung lượng, RAM"]
-    B --> C{"Đủ điều kiện?"}
-    C -->|Không| X["Dừng và in gợi ý khắc phục"]
-    C -->|Có| D["Kiểm tra kiến trúc<br/>x86_64 / ARM64"]
-    D --> E["Bootstrap curl nếu thiếu"]
-    E --> F["Kiểm tra Node.js<br/>24.22.1+ hoặc 26.12.1+"]
-    F -->|Chưa đạt| G["Nâng Node LTS<br/>NVM hoặc package manager"]
-    F -->|Đạt| H["Tải installer chính thức"]
-    G --> H
-    H --> I["Ghi SHA-256 vào log"]
-    I --> J["Chạy installer<br/>--no-prompt --no-onboard"]
-    J --> K["Cấu hình Gateway Control UI"]
-    K --> L["Cài và khởi động Gateway service"]
-    L --> M["Lưu credentials quyền 600"]
-    M --> N["In tổng kết và đường dẫn log"]
+    A["Kiểm tra môi trường"] --> B["Cài curl nếu thiếu"]
+    B --> C["Kiểm tra Node.js"]
+    C --> D["Nâng Node LTS nếu cần"]
+    D --> E["Cài OpenClaw"]
+    E --> F["Cấu hình Gateway"]
+    F --> G["Cài Gateway service"]
+    G --> H["Lưu credentials"]
+    H --> I["In tổng kết"]
 ```
 
 <a id="he-dieu-hanh"></a>

@@ -506,27 +506,17 @@ không tạo admin.
 
 ```mermaid
 flowchart TD
-    A["Chạy installer"] --> B["Kiểm tra môi trường<br/>Ubuntu, kiến trúc, RAM, dung lượng, cổng"]
-    B --> C["Cài snapd nếu thiếu"]
-    C --> D["Cài Nextcloud Snap"]
-    D --> E["Cấu hình cổng HTTP<br/>ngẫu nhiên hoặc cố định"]
-    E --> F["Mở cổng HTTP trên UFW"]
-    F --> G{"Chọn loại lưu trữ"}
-
-    G -->|S3 External<br/>install-nextcloud.sh| H["Tạo admin, trusted_domains,<br/>overwrite.cli.url"]
-    H --> I["Bật files_external"]
-    I --> J{"Có biến NEXTCLOUD_S3_*?"}
-    J -->|Có| K["Tạo mount S3 External"]
-    J -->|Không| L["Kiểm tra Nextcloud"]
-    K --> L
-
-    G -->|S3 Primary<br/>install-nextcloud-s3.sh| M["Ghi objectstore S3<br/>vào config.php"]
-    M --> N["Kiểm tra kết nối và quyền ghi S3"]
-    N --> O["Tạo admin, trusted_domains,<br/>overwrite.cli.url"]
-    O --> P["Kiểm tra Nextcloud"]
-
-    L --> Q["In tổng kết, credentials, log"]
-    P --> Q
+    A["Kiểm tra môi trường"] --> B["Cài snapd nếu thiếu"]
+    B --> C["Cài Nextcloud Snap"]
+    C --> D["Cấu hình cổng HTTP"]
+    D --> E["Mở cổng trên UFW"]
+    E --> F{"Chọn lưu trữ"}
+    F -->|External| G["Bật files_external<br/>và tạo mount S3"]
+    F -->|Primary| H["Ghi objectstore S3"]
+    G --> I["Tạo admin"]
+    H --> I
+    I --> J["Kiểm tra Nextcloud"]
+    J --> K["In tổng kết"]
 ```
 
 <a id="script-external"></a>
