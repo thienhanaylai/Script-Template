@@ -1,0 +1,1025 @@
+#!/usr/bin/env bash
+#
+# Cài Nextcloud bằng LEMP (Nginx + PHP-FPM + MariaDB + Redis) trên
+# Ubuntu, Debian, CentOS Stream, AlmaLinux, Rocky.
+#
+# Khác với install-nextcloud.sh (Snap):
+#   - Không dùng snap; cài trực tiếp từ tarball chính thức của Nextcloud.
+#   - Kiểm tra OS, PHP, DB, Nginx; tự thêm repo PHP khi distro quá cũ.
+#   - Chỉ hỗ trợ local storage (chưa có S3 Primary trong bản này).
+#
+#   curl -fsSL --proto '=https' --tlsv1.2 \
+#     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
+#
+
+set -Eeuo pipefail
+
+# ===== 1. Cấu hình mặc định =====
+now_ms() {
+  local value frac
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    value="${EPOCHREALTIME%[.,]*}"
+    frac="${EPOCHREALTIME#*[.,]}"
+    [[ "$frac" == "$EPOCHREALTIME" ]] && frac=""
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+      frac="${frac}000000"
+      printf '%s' "$(( 10#$value * 1000 + 10#${frac:0:3} ))"
+      return
+    fi
+  fi
+  value="$(date +%s%3N 2>/dev/null || true)"
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
+    printf '%s000' "$(date +%s)"
+  elif ((${#value} > 13)); then
+    printf '%s' "${value:0:13}"
+  elif ((${#value} < 13)); then
+    printf '%s%0*d' "$value" "$((13 - ${#value}))" 0
+  else
+    printf '%s' "$value"
+  fi
+}
+
+format_duration() {
+  local ms="$1" total_s tenths h m s
+  ((ms < 0)) && ms=0
+  if ((ms < 1000)); then
+    printf '%sms' "$ms"
+    return
+  fi
+  tenths=$(( (ms + 50) / 100 ))
+  if ((tenths < 600)); then
+    printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+    return
+  fi
+  total_s=$(( (ms + 500) / 1000 ))
+  h=$(( total_s / 3600 ))
+  m=$(( (total_s % 3600) / 60 ))
+  s=$(( total_s % 60 ))
+  if ((h > 0)); then
+    printf '%dh %dm %ds' "$h" "$m" "$s"
+  else
+    printf '%dm %ds' "$m" "$s"
+  fi
+}
+
+STARTED_AT="$(now_ms)"
+ADMIN_USER="${NEXTCLOUD_ADMIN_USER:-admin}"
+ADMIN_PASS="${NEXTCLOUD_ADMIN_PASS:-}"
+NC_DIR="${NEXTCLOUD_LEMP_DIR:-/var/www/nextcloud}"
+NC_DATA="${NEXTCLOUD_LEMP_DATA_DIR:-$NC_DIR/data}"
+NC_DB_NAME="${NEXTCLOUD_LEMP_DB_NAME:-nextcloud}"
+NC_DB_USER="${NEXTCLOUD_LEMP_DB_USER:-nextcloud}"
+NC_DB_PASS="${NEXTCLOUD_LEMP_DB_PASS:-}"
+NC_HTTP_PORT=""
+REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
+RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-1}"
+RANDOM_PORT_EXPLICIT="${NEXTCLOUD_RANDOM_PORT+x}"
+MIN_FREE_MB=2048
+WARN_MEMORY_MB=1024
+RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
+
+LOG_FILE=""
+LOG_LATEST=""
+LAST_STEP="Khởi tạo"
+LAST_ERROR=""
+SERVER_IP=""
+NC_VERSION=""
+NC_LATEST_VERSION=""
+PHP_VERSION=""
+PHP_VER=""
+PHP_PREFIX=""
+PHP_FPM_SOCK=""
+DB_VERSION=""
+NGINX_VERSION=""
+REDIS_VERSION=""
+WEB_USER=""
+OS_FAMILY=""
+OS_VERSION=""
+FIREWALL_NOTE=""
+CRED_FILE=""
+MYSQL_BIN=""
+STEP_START=0
+STEP_TIMES=()
+
+# ===== 2. Log và lỗi =====
+log() {
+  local level="$1"
+  shift
+  printf '[%s] [%-5s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$level" "$*"
+}
+
+die() {
+  [[ -n "$LAST_ERROR" ]] || LAST_ERROR="$*"
+  log "ERROR" "$*"
+  exit 1
+}
+
+init_logging() {
+  local dir
+  if [[ "$EUID" -eq 0 ]]; then
+    dir="/var/log/nextcloud-lemp-installer"
+  else
+    dir="${XDG_STATE_HOME:-$HOME/.local/state}/nextcloud-lemp-installer"
+  fi
+  umask 077
+  mkdir -p "$dir" || {
+    printf 'Không tạo được thư mục log: %s\n' "$dir" >&2
+    exit 1
+  }
+  LOG_FILE="$dir/install-$(date '+%Y%m%d-%H%M%S')-$$.log"
+  touch "$LOG_FILE" || {
+    printf 'Không tạo được file log: %s\n' "$LOG_FILE" >&2
+    exit 1
+  }
+  LOG_LATEST="$dir/latest.log"
+  ln -sfn "$(basename "$LOG_FILE")" "$LOG_LATEST" 2>/dev/null || true
+  exec > >(tee -a "$LOG_FILE") 2>&1
+}
+
+# ===== 3. Hệ điều hành =====
+os_id() {
+  if [[ -r /etc/os-release ]]; then
+    (
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      printf '%s' "${ID:-unknown}"
+    )
+  else
+    printf 'unknown'
+  fi
+}
+
+os_family() {
+  local id like=""
+  id="$(os_id)"
+  if [[ -r /etc/os-release ]]; then
+    like="$(awk -F= '$1 == "ID_LIKE" { gsub(/"/, "", $2); print $2; exit }' /etc/os-release)"
+  fi
+  case "$id" in
+    ubuntu) printf 'ubuntu' ;;
+    debian) printf 'debian' ;;
+    rhel | centos | rocky | almalinux | ol) printf 'rhel' ;;
+    *)
+      case " $like " in
+        *" rhel "* | *" centos "*) printf 'rhel' ;;
+        *" debian "* | *" ubuntu "*) printf 'debian' ;;
+        *) printf 'other' ;;
+      esac
+      ;;
+  esac
+}
+
+os_name() {
+  if [[ -r /etc/os-release ]]; then
+    (
+      # shellcheck disable=SC1091
+      source /etc/os-release
+      printf '%s' "${PRETTY_NAME:-${NAME:-Linux}}"
+    )
+  else
+    uname -s
+  fi
+}
+
+os_version_id() {
+  if [[ -r /etc/os-release ]]; then
+    awk -F= '$1 == "VERSION_ID" { gsub(/"/, "", $2); print $2; exit }' /etc/os-release
+  fi
+}
+
+as_root() {
+  if [[ "$EUID" -eq 0 ]]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+# Chạy lệnh bằng user web (www-data hoặc nginx).
+as_web_user() {
+  if [[ "$EUID" -eq 0 ]]; then
+    if command -v runuser >/dev/null 2>&1; then
+      runuser -u "$WEB_USER" -- "$@"
+    else
+      sudo -u "$WEB_USER" -- "$@"
+    fi
+  else
+    sudo -u "$WEB_USER" -- "$@"
+  fi
+}
+
+version_ge() {
+  [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]
+}
+
+# ===== 4. Cổng HTTP =====
+reserved_port() { [[ " $RESERVED_PORTS " == *" $1 "* ]]; }
+
+port_in_use() {
+  local out
+  if command -v ss >/dev/null 2>&1; then
+    [[ -n "$(ss -ltnH "sport = :$1" 2>/dev/null)" ]]
+    return
+  fi
+  out="$(netstat -ltn 2>/dev/null || true)"
+  grep -Eq "[:.]$1[[:space:]]" <<<"$out"
+}
+
+random_free_port() {
+  local i port eph_low=32768 eph_high=60999 low high span
+  if [[ -r /proc/sys/net/ipv4/ip_local_port_range ]]; then
+    read -r eph_low eph_high </proc/sys/net/ipv4/ip_local_port_range || true
+  fi
+  [[ "$eph_low" =~ ^[0-9]+$ ]] || eph_low=32768
+  [[ "$eph_high" =~ ^[0-9]+$ ]] || eph_high=60999
+  if ((eph_low > 20001)); then
+    low=20000
+    high=$((eph_low - 1))
+  elif ((eph_high < 65535)); then
+    low=$((eph_high + 1))
+    high=65535
+  else
+    low=20000
+    high=32767
+  fi
+  span=$((high - low + 1))
+  ((span > 1000)) || {
+    low=20000
+    high=32767
+    span=$((high - low + 1))
+  }
+  for ((i = 0; i < 200; i++)); do
+    port=$((low + RANDOM % span))
+    reserved_port "$port" && continue
+    port_in_use "$port" && continue
+    printf '%s' "$port"
+    return 0
+  done
+  return 1
+}
+
+resolve_http_port() {
+  local current=""
+  if [[ -n "$REQUESTED_HTTP_PORT" ]]; then
+    [[ "$REQUESTED_HTTP_PORT" =~ ^[0-9]+$ ]] ||
+      die "NEXTCLOUD_HTTP_PORT phải là số: $REQUESTED_HTTP_PORT."
+    ((10#$REQUESTED_HTTP_PORT >= 1 && 10#$REQUESTED_HTTP_PORT <= 65535)) ||
+      die "NEXTCLOUD_HTTP_PORT phải trong khoảng 1-65535."
+    NC_HTTP_PORT=$((10#$REQUESTED_HTTP_PORT))
+    log "INFO" "Cổng HTTP do người dùng chọn: $NC_HTTP_PORT."
+    return 0
+  fi
+  case "$RANDOM_HTTP_PORT" in
+    0 | false | no | off)
+      NC_HTTP_PORT=80
+      log "INFO" "Dùng cổng HTTP 80."
+      ;;
+    1 | true | yes | on)
+      NC_HTTP_PORT="$(random_free_port)" ||
+        die "Không tìm được cổng HTTP trống sau 200 lần thử."
+      log "INFO" "Cổng HTTP ngẫu nhiên: $NC_HTTP_PORT."
+      ;;
+    *)
+      die "NEXTCLOUD_RANDOM_PORT chỉ nhận 0/1 hoặc true/false."
+      ;;
+  esac
+}
+
+# ===== 5. Kiểm tra môi trường =====
+check_space() {
+  local label="$1" path="$2" mb
+  mb="$(df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"
+  mb="${mb:-0}"
+  ((mb >= MIN_FREE_MB)) ||
+    die "${label} chỉ còn ${mb} MB; cần tối thiểu ${MIN_FREE_MB} MB."
+  log "INFO" "${label}: còn khoảng ${mb} MB."
+}
+
+preflight_environment() {
+  local arch mem swap total
+
+  [[ "$(uname -s)" == Linux ]] || die "Script chỉ hỗ trợ Linux."
+  OS_FAMILY="$(os_family)"
+  case "$OS_FAMILY" in
+    ubuntu | debian | rhel) ;;
+    *) die "Chỉ hỗ trợ Ubuntu, Debian, CentOS Stream, AlmaLinux, Rocky. Phát hiện: $(os_name)." ;;
+  esac
+  OS_VERSION="$(os_version_id)"
+  log "INFO" "Hệ điều hành: $(os_name) ($(uname -m))"
+
+  [[ -d /run/systemd/system ]] ||
+    die "Cần systemd; không hỗ trợ container/WSL thiếu systemd."
+
+  [[ -n "${HOME:-}" && -d "$HOME" && -w "$HOME" ]] ||
+    die "HOME không hợp lệ hoặc không ghi được: ${HOME:-<trống>}."
+
+  if [[ "$EUID" -ne 0 ]] && ! command -v sudo >/dev/null 2>&1; then
+    die "Cần chạy bằng root hoặc có sudo."
+  fi
+
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64 | amd64 | aarch64 | arm64) log "INFO" "Kiến trúc: $arch" ;;
+    *) die "Kiến trúc $arch chưa được hỗ trợ." ;;
+  esac
+
+  check_space "hệ thống (/var)" /var
+  if [[ -r /proc/meminfo ]]; then
+    mem="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)"
+    swap="$(awk '/^SwapFree:/ { print int($2 / 1024) }' /proc/meminfo)"
+    total=$(( ${mem:-0} + ${swap:-0} ))
+    if ((total >= WARN_MEMORY_MB)); then
+      log "INFO" "RAM khả dụng + swap: khoảng ${total} MB."
+    else
+      log "WARN" "RAM + swap chỉ khoảng ${total} MB; nên thêm swap."
+    fi
+  fi
+
+  resolve_http_port
+
+  [[ "$ADMIN_USER" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]*$ ]] ||
+    die "NEXTCLOUD_ADMIN_USER không hợp lệ: $ADMIN_USER."
+  if [[ -n "$ADMIN_PASS" && ${#ADMIN_PASS} -lt 8 ]]; then
+    die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
+  fi
+
+  [[ ! -f "$NC_DIR/config/config.php" ]] ||
+    die "Nextcloud đã được cài tại $NC_DIR. Script này chỉ dùng cho cài mới."
+}
+
+# ===== 6. Cài package =====
+apt_install() {
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
+    die "Không cập nhật được danh sách gói apt."
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ||
+    die "Không cài được gói: $*"
+}
+
+dnf_install() {
+  if command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y "$@" || die "Không cài được gói: $*"
+  else
+    as_root yum install -y "$@" || die "Không cài được gói: $*"
+  fi
+}
+
+apt_try() {
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >/dev/null 2>&1 ||
+    log "WARN" "Không cài được gói tùy chọn: $*"
+}
+
+dnf_try() {
+  if command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y "$@" >/dev/null 2>&1 ||
+      log "WARN" "Không cài được gói tùy chọn: $*"
+  else
+    as_root yum install -y "$@" >/dev/null 2>&1 ||
+      log "WARN" "Không cài được gói tùy chọn: $*"
+  fi
+}
+
+# Thêm repo PHP mới nếu distro không có PHP >= 8.3.
+prepare_php_repo() {
+  local candidate="" needs_repo=0
+
+  if command -v php >/dev/null 2>&1; then
+    candidate="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
+  fi
+
+  if [[ -n "$candidate" ]]; then
+    if version_ge "$candidate" "8.3" && version_ge "8.5" "$candidate"; then
+      log "INFO" "PHP hệ thống đã đạt yêu cầu: $candidate."
+      return 0
+    fi
+    log "WARN" "PHP hệ thống là $candidate (cần 8.3-8.5); sẽ thêm repo."
+    needs_repo=1
+  else
+    case "$OS_FAMILY" in
+      ubuntu) version_ge "$OS_VERSION" "24.04" || needs_repo=1 ;;
+      debian) version_ge "$OS_VERSION" "13" || needs_repo=1 ;;
+      rhel) version_ge "$OS_VERSION" "10" || needs_repo=1 ;;
+    esac
+  fi
+
+  ((needs_repo)) || return 0
+
+  log "INFO" "Thêm repo PHP cho $OS_FAMILY $OS_VERSION."
+  case "$OS_FAMILY" in
+    ubuntu)
+      apt_install software-properties-common ca-certificates lsb-release apt-transport-https
+      as_root add-apt-repository -y ppa:ondrej/php ||
+        die "Không thêm được PPA ondrej/php."
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
+        die "Không cập nhật được apt sau khi thêm PPA."
+      ;;
+    debian)
+      apt_install ca-certificates curl gnupg lsb-release apt-transport-https
+      as_root install -d -m 0755 /etc/apt/keyrings
+      curl -fsSL https://packages.sury.org/php/apt.gpg |
+        as_root tee /etc/apt/keyrings/sury-php.gpg >/dev/null ||
+        die "Không tải được key Sury PHP."
+      printf 'deb [signed-by=/etc/apt/keyrings/sury-php.gpg] https://packages.sury.org/php/ %s main\n' \
+        "$(lsb_release -sc)" |
+        as_root tee /etc/apt/sources.list.d/sury-php.list >/dev/null ||
+        die "Không ghi được repo Sury PHP."
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
+        die "Không cập nhật được apt sau khi thêm repo Sury."
+      ;;
+    rhel)
+      dnf_install epel-release
+      dnf_try dnf-plugins-core
+      # Remi cần CRB/PowerTools cho một số dependency.
+      as_root dnf config-manager --set-enabled crb >/dev/null 2>&1 ||
+        as_root dnf config-manager --set-enabled powertools >/dev/null 2>&1 ||
+        true
+      dnf_try "https://rpms.remirepo.net/enterprise/remi-release-$(rpm -E %{rhel}).rpm"
+      as_root dnf module reset -y php >/dev/null 2>&1 || true
+      if ! as_root dnf module enable -y php:remi-8.4 >/dev/null 2>&1; then
+        log "WARN" "Không bật được module php:remi-8.4; sẽ dùng PHP mặc định của distro."
+      fi
+      ;;
+  esac
+}
+
+install_stack() {
+  case "$OS_FAMILY" in
+    ubuntu | debian)
+      # Chọn PHP 8.4 nếu có repo, ngược lại dùng gói mặc định.
+      if apt-cache show php8.4-cli >/dev/null 2>&1; then
+        PHP_VER="8.4"
+        PHP_PREFIX="php8.4-"
+      else
+        PHP_VER=""
+        PHP_PREFIX="php-"
+      fi
+      if [[ -n "$PHP_VER" ]]; then
+        apt_install nginx mariadb-server redis-server cron curl tar bzip2 unzip \
+          "${PHP_PREFIX}cli" "${PHP_PREFIX}fpm" "${PHP_PREFIX}mysql" \
+          "${PHP_PREFIX}mbstring" "${PHP_PREFIX}xml" "${PHP_PREFIX}curl" \
+          "${PHP_PREFIX}gd" "${PHP_PREFIX}zip" "${PHP_PREFIX}intl" \
+          "${PHP_PREFIX}bcmath" "${PHP_PREFIX}gmp"
+        apt_try "${PHP_PREFIX}opcache" "${PHP_PREFIX}bz2" "${PHP_PREFIX}redis" "${PHP_PREFIX}apcu"
+      else
+        apt_install nginx mariadb-server redis-server cron curl tar bzip2 unzip \
+          php-cli php-fpm php-mysql php-mbstring php-xml php-curl php-gd \
+          php-zip php-intl php-bcmath php-gmp
+        apt_try php-opcache php-bz2 php-redis php-apcu
+      fi
+      WEB_USER="www-data"
+      # Lấy phiên bản PHP thực tế để dùng đúng đường dẫn cấu hình/socket.
+      PHP_VER="$(php -r 'echo PHP_VERSION;' 2>/dev/null | cut -d. -f1,2 || true)"
+      ;;
+    rhel)
+      # MariaDB 10.11 từ module nếu có (EL9 mặc định 10.5).
+      as_root dnf module reset -y mariadb >/dev/null 2>&1 || true
+      if as_root dnf module list mariadb 2>/dev/null | grep -q '10.11'; then
+        as_root dnf module enable -y mariadb:10.11 >/dev/null 2>&1 || true
+      fi
+      dnf_install nginx mariadb-server curl tar bzip2 unzip policycoreutils-python-utils cronie
+      as_root dnf install -y redis >/dev/null 2>&1 ||
+        as_root dnf install -y valkey >/dev/null 2>&1 ||
+        log "WARN" "Không cài được Redis/valkey; Nextcloud vẫn chạy nhưng chậm hơn."
+      dnf_install php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd \
+        php-zip php-intl php-bcmath php-gmp php-process php-opcache
+      dnf_try php-pecl-redis php-pecl-apcu
+      PHP_VER=""
+      PHP_FPM_SOCK="/run/php-fpm/www.sock"
+      WEB_USER="nginx"
+      ;;
+  esac
+}
+
+enable_services() {
+  local svc
+  for svc in mariadb nginx; do
+    as_root systemctl enable --now "$svc" >/dev/null 2>&1 ||
+      die "Không khởi động được dịch vụ $svc."
+  done
+  if [[ -n "$PHP_VER" ]]; then
+    as_root systemctl enable --now "php${PHP_VER}-fpm" >/dev/null 2>&1 ||
+      die "Không khởi động được php${PHP_VER}-fpm."
+  else
+    as_root systemctl enable --now php-fpm >/dev/null 2>&1 ||
+      die "Không khởi động được php-fpm."
+  fi
+  as_root systemctl enable --now redis >/dev/null 2>&1 ||
+    as_root systemctl enable --now valkey >/dev/null 2>&1 ||
+    as_root systemctl enable --now redis-server >/dev/null 2>&1 ||
+    log "WARN" "Không khởi động được Redis; Nextcloud vẫn chạy nhưng chậm hơn."
+  as_root systemctl enable --now crond >/dev/null 2>&1 ||
+    as_root systemctl enable --now cron >/dev/null 2>&1 || true
+}
+
+# ===== 7. Cấu hình PHP =====
+configure_php() {
+  local ini files=()
+  if [[ "$OS_FAMILY" != "rhel" ]]; then
+    files+=("/etc/php/$PHP_VER/fpm/php.ini" "/etc/php/$PHP_VER/cli/php.ini")
+  else
+    files+=("/etc/php.ini" "/etc/php.d/99-nextcloud.ini")
+  fi
+
+  for ini in "${files[@]}"; do
+    if [[ ! -f "$ini" ]]; then
+      as_root mkdir -p "$(dirname "$ini")"
+      as_root touch "$ini"
+    fi
+    as_root sed -i \
+      -e 's/^;*\s*memory_limit\s*=.*/memory_limit = 512M/' \
+      -e 's/^;*\s*upload_max_filesize\s*=.*/upload_max_filesize = 10G/' \
+      -e 's/^;*\s*post_max_size\s*=.*/post_max_size = 10G/' \
+      -e 's/^;*\s*max_execution_time\s*=.*/max_execution_time = 3600/' \
+      -e 's/^;*\s*max_input_time\s*=.*/max_input_time = 3600/' \
+      "$ini"
+  done
+
+  # OPcache và giới hạn upload cho PHP-FPM.
+  if [[ "$OS_FAMILY" != "rhel" ]]; then
+    as_root tee "/etc/php/$PHP_VER/fpm/conf.d/99-nextcloud.ini" >/dev/null <<'INI'
+opcache.enable=1
+opcache.interned_strings_buffer=16
+opcache.max_accelerated_files=10000
+opcache.memory_consumption=128
+opcache.save_comments=1
+opcache.revalidate_freq=1
+INI
+    as_root systemctl restart "php${PHP_VER}-fpm" >/dev/null 2>&1 || true
+  else
+    as_root tee /etc/php.d/99-nextcloud.ini >/dev/null <<'INI'
+memory_limit=512M
+upload_max_filesize=10G
+post_max_size=10G
+max_execution_time=3600
+opcache.enable=1
+opcache.interned_strings_buffer=16
+opcache.max_accelerated_files=10000
+opcache.memory_consumption=128
+opcache.save_comments=1
+opcache.revalidate_freq=1
+INI
+    # Trên RHEL, php-fpm mặc định chạy user apache; đổi sang nginx để khớp file.
+    if [[ "$OS_FAMILY" == "rhel" && -f /etc/php-fpm.d/www.conf ]]; then
+      as_root sed -i \
+        -e 's/^user\s*=.*/user = nginx/' \
+        -e 's/^group\s*=.*/group = nginx/' \
+        /etc/php-fpm.d/www.conf
+      {
+        printf '\n; Nextcloud LEMP\n'
+        printf 'listen.owner = nginx\n'
+        printf 'listen.group = nginx\n'
+        printf 'listen.mode = 0660\n'
+      } | as_root tee -a /etc/php-fpm.d/www.conf >/dev/null
+    fi
+    as_root systemctl restart php-fpm >/dev/null 2>&1 || true
+  fi
+}
+
+collect_php_version() {
+  PHP_VERSION="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
+  [[ -n "$PHP_VERSION" ]] || PHP_VERSION="không đọc được"
+}
+
+# Đảm bảo PHP sau cài đặt nằm trong khoảng Nextcloud hỗ trợ.
+verify_php_version() {
+  local v
+  v="$(php -r 'echo PHP_VERSION;' 2>/dev/null || true)"
+  [[ -n "$v" ]] || die "Không tìm thấy PHP sau cài đặt."
+  version_ge "$v" "8.3" ||
+    die "PHP $v thấp hơn 8.3. Cần thêm repo PHP mới hơn hoặc nâng OS."
+  version_ge "8.5" "$v" ||
+    die "PHP $v cao hơn 8.5; Nextcloud 35 chưa hỗ trợ. Cần hạ PHP hoặc dùng bản Nextcloud phù hợp."
+  PHP_VERSION="$v"
+}
+
+# ===== 8. MariaDB =====
+configure_database() {
+  local sql
+  MYSQL_BIN="$(command -v mariadb 2>/dev/null || command -v mysql 2>/dev/null || true)"
+  [[ -n "$MYSQL_BIN" ]] || die "Không tìm thấy client MariaDB/MySQL."
+
+  if [[ -z "$NC_DB_PASS" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      NC_DB_PASS="$(openssl rand -hex 16)"
+    else
+      NC_DB_PASS="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    fi
+  fi
+
+  log "INFO" "Tạo database $NC_DB_NAME và user $NC_DB_USER."
+  sql="CREATE DATABASE IF NOT EXISTS \`$NC_DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
+CREATE USER IF NOT EXISTS '$NC_DB_USER'@'localhost' IDENTIFIED BY '$NC_DB_PASS';
+ALTER USER '$NC_DB_USER'@'localhost' IDENTIFIED BY '$NC_DB_PASS';
+GRANT ALL PRIVILEGES ON \`$NC_DB_NAME\`.* TO '$NC_DB_USER'@'localhost';
+FLUSH PRIVILEGES;"
+  printf '%s\n' "$sql" | as_root "$MYSQL_BIN" ||
+    die "Không tạo được database/user MariaDB."
+  DB_VERSION="$("$MYSQL_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r')"
+  [[ -n "$DB_VERSION" ]] || DB_VERSION="không đọc được"
+}
+
+# ===== 9. Tải và cài Nextcloud =====
+download_nextcloud() {
+  local archive latest_sha actual_sha
+  if [[ -f "$NC_DIR/config/config.php" ]]; then
+    log "INFO" "Đã có $NC_DIR/config/config.php; bỏ qua tải Nextcloud."
+    return 0
+  fi
+  archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+
+  log "INFO" "Tải Nextcloud latest từ download.nextcloud.com."
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
+    https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$archive" ||
+    die "Không tải được Nextcloud latest."
+
+  latest_sha="$(curl -fsSL --max-time 30 \
+    https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256 2>/dev/null |
+    awk '{ print $1; exit }' || true)"
+  if [[ -n "$latest_sha" ]]; then
+    actual_sha="$(sha256sum "$archive" | awk '{ print $1 }')"
+    if [[ "$actual_sha" != "$latest_sha" ]]; then
+      rm -f "$archive"
+      die "SHA-256 không khớp: mong đợi $latest_sha, nhận $actual_sha."
+    fi
+    log "INFO" "Đã xác minh SHA-256 của tarball."
+  else
+    log "WARN" "Không tải được file SHA-256; bỏ qua kiểm tra toàn vẹn."
+  fi
+
+  if [[ -d "$NC_DIR" && -n "$(ls -A "$NC_DIR" 2>/dev/null)" ]]; then
+    rm -f "$archive"
+    die "$NC_DIR đã tồn tại và không trống. Di chuyển hoặc xoá trước khi cài."
+  fi
+
+  as_root mkdir -p "$(dirname "$NC_DIR")"
+  as_root tar -xjf "$archive" -C "$(dirname "$NC_DIR")" ||
+    {
+      rm -f "$archive"
+      die "Không giải nén được Nextcloud."
+    }
+  rm -f "$archive"
+
+  as_root chown -R "$WEB_USER:$WEB_USER" "$NC_DIR"
+  as_root chmod -R u+rwX,go-rwx "$NC_DIR"
+  as_root mkdir -p "$NC_DATA"
+  as_root chown -R "$WEB_USER:$WEB_USER" "$NC_DATA"
+  as_root chmod 750 "$NC_DATA"
+}
+
+# ===== 10. Nginx + PHP-FPM =====
+configure_nginx() {
+  local conf="/etc/nginx/conf.d/nextcloud.conf" max_body="10G" sock=""
+
+  # Tìm socket PHP-FPM thực tế (Debian/Ubuntu có tên theo phiên bản).
+  if [[ "$OS_FAMILY" != "rhel" ]]; then
+    for sock in /run/php/php*-fpm.sock; do
+      [[ -S "$sock" ]] && PHP_FPM_SOCK="$sock"
+    done
+  fi
+  [[ -n "$PHP_FPM_SOCK" ]] ||
+    die "Không tìm thấy socket PHP-FPM. Kiểm tra: systemctl status php*-fpm."
+
+  # Nếu dùng cổng 80, tắt site mặc định của Nginx trên Debian/Ubuntu.
+  if [[ "$NC_HTTP_PORT" == "80" && "$OS_FAMILY" != "rhel" &&
+    -e /etc/nginx/sites-enabled/default ]]; then
+    log "INFO" "Tắt site Nginx mặc định để dùng cổng 80."
+    as_root rm -f /etc/nginx/sites-enabled/default
+  fi
+  if [[ "$NC_HTTP_PORT" == "80" && "$OS_FAMILY" == "rhel" ]]; then
+    log "WARN" "Cổng 80 trên RHEL có thể bị server mặc định của Nginx chiếm; nên dùng cổng khác."
+  fi
+
+  log "INFO" "Ghi cấu hình Nginx cho cổng $NC_HTTP_PORT (socket $PHP_FPM_SOCK)."
+  as_root tee "$conf" >/dev/null <<EOF
+upstream php-handler {
+    server unix:$PHP_FPM_SOCK;
+}
+
+server {
+    listen $NC_HTTP_PORT;
+    server_name _;
+
+    root $NC_DIR;
+    client_max_body_size $max_body;
+
+    access_log /var/log/nginx/nextcloud.access.log;
+    error_log  /var/log/nginx/nextcloud.error.log;
+
+    location = /robots.txt { allow all; log_not_found off; access_log off; }
+    location ^~ /.well-known {
+        location = /.well-known/carddav { return 301 /remote.php/dav/; }
+        location = /.well-known/caldav { return 301 /remote.php/dav/; }
+        location = /.well-known/webfinger { return 301 /index.php\$request_uri; }
+        location = /.well-known/nodeinfo { return 301 /index.php\$request_uri; }
+        try_files \$uri \$uri/ =404;
+    }
+    location ~ ^/(?:build|tests|config|lib|3rdparty|templates|data)(?:$|/) { return 404; }
+    location ~ ^/(?:\.|autotest|occ|issue|indie|db_|console) { return 404; }
+
+    location / {
+        try_files \$uri \$uri/ /index.php\$request_uri;
+    }
+
+    location ~ \.php(?:$|/) {
+        fastcgi_split_path_info ^(.+?\.php)(/.*)\$;
+        set \$path_info \$fastcgi_path_info;
+        try_files \$fastcgi_script_name =404;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
+        fastcgi_param PATH_INFO \$path_info;
+        fastcgi_param modHeadersAvailable true;
+        fastcgi_param front_controller_active true;
+        fastcgi_pass php-handler;
+        fastcgi_intercept_errors on;
+        fastcgi_request_buffering off;
+        fastcgi_read_timeout 3600;
+    }
+}
+EOF
+
+  if command -v nginx >/dev/null 2>&1; then
+    as_root nginx -t || die "Cấu hình Nginx không hợp lệ."
+    as_root systemctl reload nginx || die "Không reload được Nginx."
+  fi
+}
+
+# ===== 11. Cài Nextcloud bằng occ =====
+install_nextcloud() {
+  local out
+  if [[ -f "$NC_DIR/config/config.php" ]]; then
+    log "INFO" "Đã có config.php; bỏ qua bước cài Nextcloud."
+    return 0
+  fi
+  [[ -n "$ADMIN_PASS" ]] || ADMIN_PASS="$(random_pass)"
+  log "INFO" "Chạy occ maintenance:install."
+  if ! out="$(as_web_user php "$NC_DIR/occ" maintenance:install \
+    --database mysql \
+    --database-name "$NC_DB_NAME" \
+    --database-user "$NC_DB_USER" \
+    --database-pass "$NC_DB_PASS" \
+    --admin-user "$ADMIN_USER" \
+    --admin-pass "$ADMIN_PASS" \
+    --data-dir "$NC_DATA" 2>&1)"; then
+    die "occ maintenance:install thất bại: ${out:-không có output}"
+  fi
+}
+
+random_pass() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 12
+  else
+    od -An -N12 -tx1 /dev/urandom | tr -d ' \n'
+  fi
+}
+
+# Chạy occ với quyền web user.
+occ() {
+  as_web_user php "$NC_DIR/occ" "$@"
+}
+
+configure_nextcloud() {
+  local url
+  SERVER_IP="$(detect_ip 2>/dev/null || true)"
+  [[ -n "$SERVER_IP" ]] || SERVER_IP="localhost"
+
+  occ config:system:set trusted_domains 0 --value=localhost >/dev/null
+  occ config:system:set trusted_domains 1 --value="$SERVER_IP" >/dev/null ||
+    die "Không thêm được trusted domain $SERVER_IP."
+  url="http://$SERVER_IP"
+  if [[ "$NC_HTTP_PORT" != "80" ]]; then
+    url="$url:$NC_HTTP_PORT"
+  fi
+  occ config:system:set overwrite.cli.url --value="$url" >/dev/null ||
+    die "Không đặt được overwrite.cli.url."
+  occ config:system:set overwriteprotocol --value=http >/dev/null || true
+  occ background:cron >/dev/null || log "WARN" "Không đặt được background job mode cron."
+  occ config:system:set maintenance_window_start --type=integer --value=1 >/dev/null || true
+
+  as_root tee /etc/cron.d/nextcloud >/dev/null <<EOF
+*/5 * * * * $WEB_USER php -f $NC_DIR/cron.php
+EOF
+  as_root chmod 644 /etc/cron.d/nextcloud
+}
+
+detect_ip() {
+  local ip=""
+  ip="$(hostname -I 2>/dev/null |
+    awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print $i; exit }}')"
+  if [[ -z "$ip" ]]; then
+    ip="$(ip -4 route get 1.1.1.1 2>/dev/null |
+      awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}')"
+  fi
+  [[ -n "$ip" ]] || return 1
+  printf '%s' "$ip"
+}
+
+# ===== 12. SELinux và firewall =====
+configure_selinux() {
+  [[ "$OS_FAMILY" == "rhel" ]] || return 0
+  command -v getenforce >/dev/null 2>&1 || return 0
+  [[ "$(getenforce)" == "Enforcing" ]] || return 0
+
+  log "INFO" "SELinux đang Enforcing; cấu hình context cho Nextcloud."
+  as_root setsebool -P httpd_can_network_connect on >/dev/null 2>&1 || true
+  if command -v semanage >/dev/null 2>&1; then
+    as_root semanage fcontext -a -t httpd_sys_rw_content_t "$NC_DIR(/.*)?" >/dev/null 2>&1 ||
+      as_root semanage fcontext -m -t httpd_sys_rw_content_t "$NC_DIR(/.*)?" >/dev/null 2>&1 || true
+    as_root restorecon -Rv "$NC_DIR" >/dev/null 2>&1 || true
+  else
+    log "WARN" "Không có semanage; dùng chcon tạm thời."
+    as_root chcon -R -t httpd_sys_rw_content_t "$NC_DIR" >/dev/null 2>&1 || true
+  fi
+}
+
+allow_http_firewall() {
+  [[ -n "$NC_HTTP_PORT" ]] || die "Chưa xác định được cổng HTTP để mở firewall."
+
+  if command -v ufw >/dev/null 2>&1; then
+    if as_root ufw allow "$NC_HTTP_PORT/tcp" >/dev/null 2>&1; then
+      FIREWALL_NOTE="đã mở TCP/$NC_HTTP_PORT trên UFW"
+    else
+      FIREWALL_NOTE="CHƯA mở được; chạy: sudo ufw allow $NC_HTTP_PORT/tcp"
+      log "WARN" "Không mở được TCP/$NC_HTTP_PORT qua UFW."
+    fi
+    return 0
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && as_root firewall-cmd --state >/dev/null 2>&1; then
+    if as_root firewall-cmd --permanent --add-port="$NC_HTTP_PORT/tcp" >/dev/null 2>&1 &&
+      as_root firewall-cmd --reload >/dev/null 2>&1; then
+      FIREWALL_NOTE="đã mở TCP/$NC_HTTP_PORT trên firewalld"
+    else
+      FIREWALL_NOTE="CHƯA mở được; chạy: sudo firewall-cmd --permanent --add-port=$NC_HTTP_PORT/tcp && sudo firewall-cmd --reload"
+      log "WARN" "Không mở được TCP/$NC_HTTP_PORT qua firewalld."
+    fi
+    return 0
+  fi
+
+  FIREWALL_NOTE="không thấy UFW/firewalld đang bật; không cần mở cổng"
+  log "INFO" "Không tìm thấy firewall đang bật; bỏ qua bước mở cổng."
+}
+
+# ===== 13. Xác minh và phiên bản =====
+collect_versions() {
+  local out
+  out="$(occ status 2>/dev/null || true)"
+  NC_VERSION="$(awk -F': ' '/versionstring:/ { print $2; exit }' <<<"$out")"
+  [[ -n "$NC_VERSION" ]] || NC_VERSION="không đọc được"
+  NC_LATEST_VERSION="$NC_VERSION"
+  collect_php_version
+  DB_VERSION="$("${MYSQL_BIN:-mysql}" --version 2>/dev/null | head -n 1 | tr -d '\r')"
+  [[ -n "$DB_VERSION" ]] || DB_VERSION="không đọc được"
+  NGINX_VERSION="$(nginx -v 2>&1 | head -n 1 | tr -d '\r')"
+  [[ -n "$NGINX_VERSION" ]] || NGINX_VERSION="không đọc được"
+  REDIS_VERSION="$(redis-server --version 2>/dev/null | head -n 1 | tr -d '\r' ||
+    valkey-server --version 2>/dev/null | head -n 1 | tr -d '\r' || true)"
+  [[ -n "$REDIS_VERSION" ]] || REDIS_VERSION="không đọc được"
+}
+
+verify_nextcloud() {
+  local out
+  out="$(occ status 2>&1)" || die "Không đọc được trạng thái Nextcloud: $out"
+  grep -q 'installed: true' <<<"$out" ||
+    die "Nextcloud chưa cài xong: $out"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsS --max-time 10 "http://127.0.0.1:$NC_HTTP_PORT/status.php" >/dev/null ||
+      log "WARN" "Chưa gọi được status.php; kiểm tra nginx/php-fpm."
+  fi
+  collect_versions
+}
+
+# ===== 14. Tổng kết =====
+print_summary() {
+  local code="$1" status item
+  if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
+
+  printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (LEMP) ==========='
+  printf 'Trạng thái : %s\n' "$status"
+  printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
+  printf 'Web server : %s\n' "${NGINX_VERSION:-chưa xác định}"
+  printf 'PHP        : %s\n' "${PHP_VERSION:-chưa xác định}"
+  printf 'Database   : %s\n' "${DB_VERSION:-chưa xác định}"
+  printf 'Redis      : %s\n' "${REDIS_VERSION:-chưa xác định}"
+  printf 'Nextcloud  : %s\n' "${NC_VERSION:-chưa xác định}"
+  printf 'Thư mục    : %s\n' "$NC_DIR"
+  printf 'Dữ liệu    : %s\n' "$NC_DATA"
+  if [[ -n "$SERVER_IP" ]]; then
+    printf 'Địa chỉ    : http://%s' "$SERVER_IP"
+    [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
+    printf '\n'
+  fi
+  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+  if ((code == 0)); then
+    printf 'Admin      : %s\n' "$ADMIN_USER"
+    printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
+    [[ -z "$CRED_FILE" ]] || printf 'Lưu tại    : %s\n' "$CRED_FILE"
+  fi
+  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
+  printf 'Log        : %s\n' "$LOG_FILE"
+  if ((${#STEP_TIMES[@]} > 0)); then
+    printf 'Chi tiết   :\n'
+    for item in "${STEP_TIMES[@]}"; do
+      printf '  - %s: %s\n' "${item%|*}" "$(format_duration "${item##*|}")"
+    done
+  fi
+  if ((code != 0)); then
+    printf 'Bước lỗi   : %s\n' "$LAST_STEP"
+    [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
+    if [[ -r "$LOG_FILE" ]]; then
+      printf 'Log cuối   :\n'
+      tail -n 20 "$LOG_FILE" | sed 's/^/  /'
+    fi
+  fi
+  printf '%s\n' '================================================'
+}
+
+run_step() {
+  local name="$1" start code elapsed
+  shift
+  LAST_STEP="$name"
+  start="$(now_ms)"
+  STEP_START="$start"
+  log "INFO" "Bắt đầu: $name"
+  if "$@"; then
+    elapsed=$(( $(now_ms) - start ))
+    STEP_TIMES+=("$name|$elapsed")
+    log "INFO" "Hoàn tất: $name ($(format_duration "$elapsed"))"
+  else
+    code=$?
+    elapsed=$(( $(now_ms) - start ))
+    STEP_TIMES+=("$name|$elapsed")
+    log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
+    return "$code"
+  fi
+}
+
+write_credentials() {
+  local file="$HOME/nextcloud-credentials.txt"
+  (
+    umask 077
+    {
+      printf 'Nextcloud  : http://%s' "${SERVER_IP:-localhost}"
+      [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
+      printf '\nHTTP port  : %s\n' "$NC_HTTP_PORT"
+      printf 'Stack      : LEMP (nginx + php-fpm + mariadb)\n'
+      printf 'Admin user : %s\n' "$ADMIN_USER"
+      printf 'Admin pass : %s\n' "$ADMIN_PASS"
+      printf 'DB name    : %s\n' "$NC_DB_NAME"
+      printf 'DB user    : %s\n' "$NC_DB_USER"
+      printf 'DB pass    : %s\n' "$NC_DB_PASS"
+      printf 'Web root   : %s\n' "$NC_DIR"
+      printf 'Data dir   : %s\n' "$NC_DATA"
+      printf 'Created    : %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    } >"$file"
+  ) || die "Không ghi được file thông tin đăng nhập: $file."
+  CRED_FILE="$file"
+}
+
+on_error() {
+  [[ -z "$LAST_ERROR" ]] || return 0
+  LAST_ERROR="exit=$1 tại dòng $2: $3"
+  log "ERROR" "Lỗi tại dòng $2, exit=$1: $3"
+}
+
+on_exit() {
+  local code=$?
+  set +e
+  trap - ERR EXIT
+  print_summary "$code"
+  exit "$code"
+}
+
+# ===== 15. Luồng chính =====
+main() {
+  [[ -n "${HOME:-}" ]] || {
+    printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
+    exit 1
+  }
+
+  init_logging
+  trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
+  trap on_exit EXIT
+
+  log "INFO" "Cài Nextcloud bằng LEMP; không dùng snap."
+  log "INFO" "Log: $LOG_FILE"
+
+  run_step "Kiểm tra môi trường" preflight_environment
+  run_step "Chuẩn bị repo PHP" prepare_php_repo
+  run_step "Cài Nginx, PHP-FPM, MariaDB, Redis" install_stack
+  run_step "Kiểm tra phiên bản PHP" verify_php_version
+  run_step "Bật dịch vụ" enable_services
+  run_step "Cấu hình PHP" configure_php
+  run_step "Cấu hình MariaDB" configure_database
+  run_step "Tải Nextcloud" download_nextcloud
+  run_step "Cấu hình Nginx" configure_nginx
+  run_step "Cài Nextcloud" install_nextcloud
+  run_step "Cấu hình Nextcloud" configure_nextcloud
+  run_step "Cấu hình SELinux" configure_selinux
+  run_step "Mở cổng firewall" allow_http_firewall
+  run_step "Xác minh Nextcloud" verify_nextcloud
+  run_step "Lưu thông tin đăng nhập" write_credentials
+}
+
+main "$@"
