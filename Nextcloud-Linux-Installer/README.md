@@ -274,6 +274,68 @@ sudo snap restart nextcloud.apache
 sudo ufw allow 24081/tcp
 ```
 
+##### Chuyển sang VM khác
+
+Bucket S3 không nằm trong bản export, nên chuyển VM chỉ cần mang database +
+`config.php` sang máy mới. Cùng bucket cũ được dùng lại.
+
+**Trên VM cũ:**
+
+```bash
+sudo nextcloud.export
+# Lấy tên thư mục backup vừa tạo
+sudo ls -1 /var/snap/nextcloud/common/backups | tail -n 1
+sudo tar -C /var/snap/nextcloud/common/backups \
+  -czf /tmp/nextcloud-export.tar.gz <timestamp>
+scp /tmp/nextcloud-export.tar.gz user@vm-moi:/tmp/
+```
+
+Ngay sau khi export xong, dừng instance cũ để hai máy không cùng ghi vào bucket:
+
+```bash
+sudo snap stop nextcloud
+```
+
+**Trên VM mới:**
+
+```bash
+sudo snap install nextcloud
+sudo mkdir -p /var/snap/nextcloud/common/restore
+sudo tar -C /var/snap/nextcloud/common/restore \
+  --strip-components=1 -xzf /tmp/nextcloud-export.tar.gz
+sudo chown -R root:root /var/snap/nextcloud/common/restore
+sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
+```
+
+Không chạy installer, không mở trang setup, không tạo admin mới.
+
+**Cấu hình lại phần nằm ngoài bản export:**
+
+```bash
+sudo snap set nextcloud ports.http=24081
+sudo snap restart nextcloud.apache
+sudo ufw allow 24081/tcp
+sudo nextcloud.occ config:system:set trusted_domains 2 --value=IP-moi
+sudo nextcloud.occ config:system:set overwrite.cli.url --value=http://IP-moi:24081
+```
+
+Kiểm tra:
+
+```bash
+sudo nextcloud.occ status
+sudo nextcloud.occ files:scan --all
+```
+
+Lưu ý:
+
+- `nextcloud.export` **không** chứa object S3, không chứa `snap set` (cổng HTTP),
+  không chứa rule UFW, không chứa chứng chỉ HTTPS.
+- Phải dùng cùng channel/phiên bản Snap để import an toàn.
+- Chỉ một VM được truy cập bucket tại một thời điểm; VM cũ phải dừng hoặc đã gỡ.
+- VM mới cần truy cập được endpoint S3 và dùng đúng access key cũ (đã nằm trong
+  `config.php` được import).
+- Nếu chưa có SSH, dùng web console của nhà cung cấp cho cả hai bước.
+
 ##### Nếu không còn backup
 
 Nếu chỉ còn bucket mà không còn database hoặc bản export, dữ liệu **không thể**
