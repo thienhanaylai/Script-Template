@@ -16,26 +16,53 @@
 set -Eeuo pipefail
 
 # ===== 1. Cấu hình mặc định =====
-# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+# Lấy epoch theo mili-giây; tự chuẩn hoá nếu `date` trả giây hoặc nano-giây.
 now_ms() {
-  local value
+  local value frac
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    value="${EPOCHREALTIME%[.,]*}"
+    frac="${EPOCHREALTIME#*[.,]}"
+    [[ "$frac" == "$EPOCHREALTIME" ]] && frac=""
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+      frac="${frac}000000"
+      printf '%s' "$(( 10#$value * 1000 + 10#${frac:0:3} ))"
+      return
+    fi
+  fi
   value="$(date +%s%3N 2>/dev/null || true)"
-  if [[ "$value" =~ ^[0-9]+$ ]]; then
-    printf '%s' "$value"
-  else
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
     printf '%s000' "$(date +%s)"
+  elif ((${#value} > 13)); then
+    printf '%s' "${value:0:13}"
+  elif ((${#value} < 13)); then
+    printf '%s%0*d' "$value" "$((13 - ${#value}))" 0
+  else
+    printf '%s' "$value"
   fi
 }
 
-# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+# Hiển thị thời lượng dễ đọc: ms, x.xs, Xm YYs, hoặc Xh Ym Zs.
 format_duration() {
-  local ms="$1" tenths
+  local ms="$1" total_s tenths h m s
+  ((ms < 0)) && ms=0
   if ((ms < 1000)); then
     printf '%sms' "$ms"
     return
   fi
   tenths=$(( (ms + 50) / 100 ))
-  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+  if ((tenths < 600)); then
+    printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+    return
+  fi
+  total_s=$(( (ms + 500) / 1000 ))
+  h=$(( total_s / 3600 ))
+  m=$(( (total_s % 3600) / 60 ))
+  s=$(( total_s % 60 ))
+  if ((h > 0)); then
+    printf '%dh %dm %ds' "$h" "$m" "$s"
+  else
+    printf '%dm %ds' "$m" "$s"
+  fi
 }
 
 STARTED_AT="$(now_ms)"
@@ -75,7 +102,6 @@ S3_PORT=""
 S3_USE_SSL="true"
 S3_PATH_STYLE="false"
 S3_AUTOCREATE="true"
-S3_OBJECT_PREFIX="urn:oid:"
 S3_SIGNATURE="v4"
 SIGNATURE_VALUE=""
 S3_VALIDATION_ERROR=""
@@ -841,7 +867,6 @@ prompt_s3_config() {
   local autocreate="true" default_ssl="true" default_path="true"
   local default_autocreate="true" default_provider=1 default_signature="v4"
   local default_port="443" endpoint=""
-  local object_prefix="${NEXTCLOUD_S3_OBJECT_PREFIX:-urn:oid:}"
 
   printf '\n' >&4
   printf 'Cấu hình S3 Primary Storage\n' >&4
@@ -956,23 +981,6 @@ prompt_s3_config() {
     done
   fi
 
-  if [[ -n "${NEXTCLOUD_S3_OBJECT_PREFIX:-}" ]]; then
-    object_prefix="${NEXTCLOUD_S3_OBJECT_PREFIX}"
-    printf 'Object prefix: %s (từ biến môi trường)\n' "$object_prefix" >&4
-  else
-    ask_value "Object prefix (giữ mặc định cho bucket mới)" "urn:oid:"
-    object_prefix="$PROMPT_VALUE"
-  fi
-  if [[ -z "$object_prefix" || "$object_prefix" == /* || "$object_prefix" == *".."* ||
-    ! "$object_prefix" =~ ^[A-Za-z0-9._-][A-Za-z0-9._:/-]*$ ]]; then
-    if [[ -n "${NEXTCLOUD_S3_OBJECT_PREFIX:-}" ]]; then
-      printf 'NEXTCLOUD_S3_OBJECT_PREFIX không hợp lệ; dùng lại giá trị mặc định hoặc nhập lại.\n' >&4
-      unset NEXTCLOUD_S3_OBJECT_PREFIX
-    fi
-    object_prefix="urn:oid:"
-  fi
-  [[ -n "$object_prefix" ]] || object_prefix="urn:oid:"
-
   if [[ -n "$access" ]]; then
     printf 'Access Key ID: %s (từ biến môi trường)\n' "$access" >&4
   else
@@ -1054,7 +1062,6 @@ prompt_s3_config() {
   S3_USE_SSL="$ssl"
   S3_PATH_STYLE="$path_style"
   S3_AUTOCREATE="$autocreate"
-  S3_OBJECT_PREFIX="$object_prefix"
 }
 
 # Kiểm tra các giá trị S3 đã có trong biến toàn cục.
@@ -1069,11 +1076,6 @@ validate_s3_values() {
   fi
   if [[ -n "$S3_HOSTNAME" && ! "$S3_HOSTNAME" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
     S3_VALIDATION_ERROR="NEXTCLOUD_S3_HOSTNAME không hợp lệ: $S3_HOSTNAME."
-    return 1
-  fi
-  if [[ -z "$S3_OBJECT_PREFIX" || "$S3_OBJECT_PREFIX" == /* || "$S3_OBJECT_PREFIX" == *".."* ||
-    ! "$S3_OBJECT_PREFIX" =~ ^[A-Za-z0-9._-][A-Za-z0-9._:/-]*$ ]]; then
-    S3_VALIDATION_ERROR="Object prefix không hợp lệ: $S3_OBJECT_PREFIX."
     return 1
   fi
   if [[ -n "$S3_PORT" ]]; then
@@ -1115,7 +1117,6 @@ load_s3_config() {
   local bucket="${NEXTCLOUD_S3_BUCKET:-}"
   local access="${NEXTCLOUD_S3_ACCESS_KEY:-}"
   local secret="${NEXTCLOUD_S3_SECRET_KEY:-}"
-  S3_OBJECT_PREFIX="${NEXTCLOUD_S3_OBJECT_PREFIX:-urn:oid:}"
   S3_ENV_PARTIAL=0
   S3_CONFIG_INVALID=0
 
@@ -1199,8 +1200,7 @@ build_objectstore_block() {
     "    'arguments' => [" \
     "      'bucket' => '$(php_escape "$S3_BUCKET")'," \
     "      'key' => '$(php_escape "$S3_KEY")'," \
-    "      'secret' => '$(php_escape "$S3_SECRET")'," \
-    "      'objectPrefix' => '$(php_escape "$S3_OBJECT_PREFIX")',"
+    "      'secret' => '$(php_escape "$S3_SECRET")',"
 
   if [[ -n "$S3_HOSTNAME" ]]; then
     printf "      'hostname' => '%s',\n" "$(php_escape "$S3_HOSTNAME")"
@@ -1304,7 +1304,7 @@ clear_s3_environment_for_retry() {
   unset NEXTCLOUD_S3_BUCKET NEXTCLOUD_S3_ACCESS_KEY NEXTCLOUD_S3_SECRET_KEY
   unset NEXTCLOUD_S3_HOSTNAME NEXTCLOUD_S3_REGION NEXTCLOUD_S3_PORT
   unset NEXTCLOUD_S3_USE_SSL NEXTCLOUD_S3_PATH_STYLE
-  unset NEXTCLOUD_S3_OBJECT_PREFIX NEXTCLOUD_S3_SIGNATURE NEXTCLOUD_S3_AUTOCREATE
+  unset NEXTCLOUD_S3_SIGNATURE NEXTCLOUD_S3_AUTOCREATE
 }
 
 # Kiểm tra config.php đã có objectstore chưa.
@@ -1440,7 +1440,7 @@ write_credentials() {
 
 # Kiểm tra kết nối S3 thật bằng AWS SDK trong Nextcloud Snap.
 test_s3_connection() {
-  local script out reason loc prefix php_cmd
+  local script out reason loc php_cmd
   local snap_common="${NEXTCLOUD_SNAP_COMMON:-/var/snap/nextcloud/common}"
   local snap_php="${NEXTCLOUD_SNAP_PHP:-/snap/nextcloud/current/bin/run-php}"
   local -a runner_cmd
@@ -1473,8 +1473,6 @@ $port = $params['port'] ?? getenv('NC_S3_PORT');
 $autocreate = array_key_exists('autocreate', $params)
     ? (bool)$params['autocreate']
     : filter_var(getenv('NC_S3_AUTOCREATE') ?: 'true', FILTER_VALIDATE_BOOLEAN);
-$objectPrefix = $params['objectPrefix'] ?? getenv('NC_S3_OBJECT_PREFIX');
-$objectPrefix = $objectPrefix ?: 'urn:oid:';
 $useSsl = array_key_exists('use_ssl', $params)
     ? (bool)$params['use_ssl']
     : filter_var(getenv('NC_S3_USE_SSL') ?: 'true', FILTER_VALIDATE_BOOLEAN);
@@ -1552,17 +1550,16 @@ try {
         $listed = $client->listObjectsV2([
             'Bucket' => $bucket,
             'MaxKeys' => 1,
-            'Prefix' => $objectPrefix,
         ]);
         if ((int)$listed->get('KeyCount') > 0 || !empty($listed->get('Contents'))) {
-            echo "PREFIX_NOT_EMPTY:" . $objectPrefix . "\n";
+            echo "BUCKET_NOT_EMPTY\n";
             exit(4);
         }
     } catch (\Throwable $e) {
-        // Không có quyền ListBucket: bỏ qua kiểm tra prefix, vẫn test ghi/xoá bên dưới.
+        // Không có quyền ListBucket: bỏ qua kiểm tra bucket trống, vẫn test ghi/xoá bên dưới.
     }
 
-    $testKey = $objectPrefix . '.nextcloud-install-test-' . bin2hex(random_bytes(8));
+    $testKey = '.nextcloud-install-test-' . bin2hex(random_bytes(8));
     $client->putObject(['Bucket' => $bucket, 'Key' => $testKey, 'Body' => 'ok']);
     $client->deleteObject(['Bucket' => $bucket, 'Key' => $testKey]);
     echo "OK\n";
@@ -1614,10 +1611,8 @@ PHP
 
   as_root rm -f "$script"
   case "$out" in
-    *PREFIX_NOT_EMPTY:*)
-      prefix="${out#*PREFIX_NOT_EMPTY:}"
-      prefix="${prefix%%$'\n'*}"
-      LAST_ERROR="Prefix '$prefix' đã có object trong bucket. Primary Storage chỉ dùng bucket mới, hoàn toàn trống; hãy dùng bucket khác."
+    *BUCKET_NOT_EMPTY*)
+      LAST_ERROR="Bucket đã có object. Primary Storage chỉ dùng bucket mới, hoàn toàn trống; hãy tạo hoặc dùng bucket khác."
       log "ERROR" "$LAST_ERROR"
       return 1
       ;;

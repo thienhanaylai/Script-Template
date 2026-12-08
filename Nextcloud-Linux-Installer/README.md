@@ -58,24 +58,30 @@ curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
 curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
-Nếu hay dùng lại, thêm hàm sau vào `~/.bashrc` để gõ `nc` hoặc `nc s3`:
+Nếu hay dùng lại, thêm hàm sau vào `~/.bashrc` để gõ `nci` hoặc `nci s3`:
 
 ```bash
-nc() {
+nci() {
   local repo=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+  local name
   case "${1:-}" in
-    s3) curl -fsSL --proto '=https' --tlsv1.2 "$repo/install-nextcloud-s3.sh" | bash ;;
-    '') curl -fsSL --proto '=https' --tlsv1.2 "$repo/install-nextcloud.sh" | bash ;;
-    *) printf 'Dùng: nc        # S3 External\n     nc s3     # S3 Primary\n' >&2; return 2 ;;
+    s3) name=install-nextcloud-s3.sh; shift ;;
+    '') name=install-nextcloud.sh ;;
+    *) printf 'Dùng: nci       # S3 External\n     nci s3    # S3 Primary\n' >&2; return 2 ;;
   esac
+  if (($#)); then
+    curl -fsSL --proto '=https' --tlsv1.2 "$repo/$name" | bash -s -- "$@"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 "$repo/$name" | bash
+  fi
 }
 ```
 
 Sau đó chỉ cần:
 
 ```bash
-nc        # cài local primary + S3 External
-nc s3     # cài S3 Primary Storage
+nci        # cài local primary + S3 External
+nci s3     # cài S3 Primary Storage
 ```
 
 > Cần một trong hai: chạy bằng `root`, hoặc user có `sudo` (script tự gọi
@@ -204,7 +210,7 @@ NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextclou
 curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
 ```
 
-Hoặc dùng hàm `nc` ở mục [Cài nhanh](#cai-nhanh) để chỉ gõ `nc`.
+Hoặc dùng hàm `nci` ở mục [Cài nhanh](#cai-nhanh) để chỉ gõ `nci`.
 
 <a id="cai-s3-primary"></a>
 
@@ -238,12 +244,11 @@ Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từ
 1. **Loại S3 trước**: Amazon S3 hoặc S3 compatible (MinIO/Ceph/R2/khác).
 2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port.
 3. Bucket S3.
-4. Object prefix: giữ `urn:oid:` (bucket phải mới và trống).
-5. Access key.
-6. Secret key (hiển thị khi nhập trên terminal, không ghi vào log).
-7. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
-8. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
-9. Tự tạo bucket nếu chưa có.
+4. Access key.
+5. Secret key (hiển thị khi nhập trên terminal, không ghi vào log).
+6. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
+7. Signature version: v4 (khuyến nghị) hoặc v2 (legacy).
+8. Tự tạo bucket nếu chưa có.
 
 Với S3 compatible, API endpoint có thể nhập đầy đủ như
 `https://s3.example.com:9000`; script tự tách host, port và HTTPS. Nhập hostname
@@ -283,7 +288,6 @@ Với Long Vân, chọn:
 ```text
 API endpoint : https://s3-hn1-api.longvan.vn
 Bucket       : nextcloud-primary   # bucket mới, hoàn toàn trống
-Object prefix: urn:oid:            # giữ mặc định cho bucket mới
 Region       : HN (hoặc để trống)
 Port         : 443
 HTTPS        : Y
@@ -315,7 +319,6 @@ Ví dụ:
     'class' => '\\OC\\Files\\ObjectStore\\S3',
     'arguments' => [
         'bucket' => 'nextcloud-primary', // bucket mới, hoàn toàn trống
-        'objectPrefix' => 'urn:oid:',
         'hostname' => 's3-hn1-api.longvan.vn',
         'port' => 443,
         'use_ssl' => true,
@@ -381,7 +384,6 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
 | `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
-| `NEXTCLOUD_S3_OBJECT_PREFIX` | `urn:oid:` | Prefix object; giữ mặc định vì bucket phải mới và trống |
 | `NEXTCLOUD_S3_SIGNATURE` | `v4` | Kiểu chữ ký S3: `v4` hoặc `v2` |
 | `NEXTCLOUD_S3_NONINTERACTIVE` | `0` | Đặt `1` để không hỏi tương tác |
 
@@ -457,8 +459,8 @@ Sau khi chạy xong, script in:
 - Tài khoản admin và mật khẩu (chỉ hiện một lần)
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
-- Tổng thời gian và thời gian của từng bước: dưới 1 giây là `ms`, từ 1 giây
-  trở lên làm tròn dạng `x.xs`
+- Tổng thời gian và thời gian của từng bước: dưới 1 giây là `ms`, dưới 1 phút
+  là `x.xs`, từ 1 phút là `Xm YYs`, từ 1 giờ là `Xh Ym Zs`
 - Trạng thái External Storage và mount S3 (nếu có)
 - Lệnh xem lại log cài đặt
 - Bước lỗi, mã thoát và gợi ý khắc phục nếu cài thất bại
@@ -682,9 +684,10 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   giữ để sửa và chạy lại.
 - Tài khoản S3 cần quyền `HeadBucket`, `PutObject`, `DeleteObject`; nếu bật
   autocreate thì cần thêm quyền tạo bucket.
-- Primary Storage **chỉ dùng bucket mới, hoàn toàn trống**. Script từ chối nếu
-  prefix `urn:oid:` đã có object. Tên file/thư mục của Primary chỉ nằm trong
-  database Nextcloud, nên file có sẵn trong bucket không thể được import.
+- Primary Storage **chỉ dùng bucket mới, hoàn toàn trống**. Script kiểm tra bucket
+  bằng `ListObjectsV2` và từ chối nếu đã có bất kỳ object nào. Tên file/thư mục
+  của Primary chỉ nằm trong database Nextcloud, nên file có sẵn trong bucket
+  không thể được import.
 - Region có thể để trống; khi đó Nextcloud dùng mặc định `eu-west-1`. Nếu bạn
   nhập region, script dùng `GetBucketLocation` để kiểm tra và báo nếu lệch.
 - Script thêm `request_checksum_calculation` và `response_checksum_validation`

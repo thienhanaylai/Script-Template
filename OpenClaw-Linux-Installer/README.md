@@ -10,6 +10,67 @@ Script chỉ cài `openclaw@latest` theo phương thức npm. Installer chính t
 không chạy onboarding. Script này tự cấu hình Gateway và cài Control UI service
 sau bước cài CLI.
 
+## Mục lục
+
+- [Cài nhanh (lệnh gọn)](#cai-nhanh)
+- [Hệ điều hành](#he-dieu-hanh)
+  - [Ma trận tương thích Linux](#ma-tran-tuong-thich)
+- [Chạy một lệnh](#chay-mot-lenh)
+  - [Cấu hình Control UI](#cau-hinh-control-ui)
+- [Kiểm tra lỗi cài đặt](#kiem-tra-loi)
+- [Log và mã thoát](#log-va-ma-thoat)
+- [Nguồn cài đặt](#nguon-cai-dat)
+- [Gỡ cài đặt](#go-cai-dat)
+
+<a id="cai-nhanh"></a>
+
+## Cài nhanh (lệnh gọn)
+
+Đặt biến `OC` một lần, sau đó lệnh cài chỉ còn một dòng ngắn:
+
+```bash
+OC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer
+
+# Cài OpenClaw + Gateway Control UI
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/install-openclaw.sh" | bash
+
+# Gỡ cài đặt (hỏi xác nhận bằng chữ UNINSTALL)
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/uninstall-openclaw.sh" | bash
+```
+
+Nếu hay dùng lại, thêm hàm sau vào `~/.bashrc` để gõ `oc install` hoặc
+`oc uninstall`:
+
+```bash
+oc() {
+  local repo=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer
+  local name url
+  case "${1:-}" in
+    install) name=install-openclaw.sh; shift ;;
+    uninstall) name=uninstall-openclaw.sh; shift ;;
+    *) printf 'Dùng: oc install\n     oc uninstall [--keep-data|--yes|--dry-run|--remove-node]\n' >&2; return 2 ;;
+  esac
+  url="$repo/$name"
+  if (($#)); then
+    curl -fsSL --proto '=https' --tlsv1.2 "$url" | bash -s -- "$@"
+  else
+    curl -fsSL --proto '=https' --tlsv1.2 "$url" | bash
+  fi
+}
+```
+
+Sau đó chỉ cần:
+
+```bash
+oc install              # cài OpenClaw + Control UI
+oc uninstall --dry-run   # xem kế hoạch gỡ cài đặt
+```
+
+> Chạy bằng user sẽ dùng OpenClaw, **không thêm `sudo`**. Script tự gọi `sudo`
+> khi cần cài package hệ thống.
+
+<a id="he-dieu-hanh"></a>
+
 ## Hệ điều hành
 
 Installer chính thức hỗ trợ Linux nói chung, nhưng không có nghĩa mọi Linux
@@ -30,6 +91,8 @@ OpenClaw hiện hỗ trợ Node.js 24.16.0+ hoặc 26.1.0+; nên dùng ít nhấ
 Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`. Nếu phiên bản hiện tại thấp
 hơn, script sẽ nâng cùng dòng LTS bằng NVM hoặc package manager hệ thống trước
 khi cài OpenClaw.
+
+<a id="ma-tran-tuong-thich"></a>
 
 ### Ma trận tương thích Linux — kiểm tra ngày 2026-12-07
 
@@ -67,14 +130,19 @@ Nguồn đối chiếu:
 - [Node.js compatibility](https://docs.openclaw.ai/install/node-compatibility)
 - [OpenClaw Linux platform notes](https://docs.openclaw.ai/platforms/linux)
 
+<a id="chay-mot-lenh"></a>
+
 ## Chạy một lệnh
 
 Chạy bằng user sẽ sử dụng OpenClaw, **không thêm `sudo`**. Script sẽ tự gọi
 `sudo` nếu cần cài package hệ thống.
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
+OC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/install-openclaw.sh" | bash
 ```
+
+Hoặc dùng hàm `oc install` ở mục [Cài nhanh](#cai-nhanh) để chỉ gõ một lệnh.
 
 Script không nhận tham số dòng lệnh; phần cài đặt dùng cấu hình cố định, riêng
 Gateway có thể đổi bằng biến môi trường:
@@ -92,6 +160,8 @@ Gateway có thể đổi bằng biến môi trường:
 > Gateway token hoặc password; dòng `Tài khoản` trong kết quả chỉ giải thích
 > rằng đây là quyền Gateway operator, không phải username để đăng nhập.
 
+<a id="cau-hinh-control-ui"></a>
+
 ### Cấu hình Control UI
 
 Mặc định script dùng:
@@ -103,16 +173,18 @@ Mặc định script dùng:
 Có thể thay đổi trước khi chạy:
 
 ```bash
-OPENCLAW_GATEWAY_PORT=29443 \
-OPENCLAW_PUBLIC_HOST=cloud.example.com \
-OPENCLAW_GATEWAY_BIND=lan \
-bash install-openclaw.sh
+export OC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer
+export OPENCLAW_GATEWAY_PORT=29443
+export OPENCLAW_PUBLIC_HOST=cloud.example.com
+export OPENCLAW_GATEWAY_BIND=lan
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/install-openclaw.sh" | bash
 ```
 
 Hoặc dùng bind an toàn chỉ trên localhost:
 
 ```bash
-OPENCLAW_GATEWAY_BIND=loopback bash install-openclaw.sh
+export OPENCLAW_GATEWAY_BIND=loopback
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/install-openclaw.sh" | bash
 ```
 
 Khi dùng `loopback`, mở Control UI qua SSH tunnel:
@@ -134,6 +206,8 @@ sudo ufw allow 18789/tcp
 
 Khi chạy bằng `root`, Gateway service và file credentials thuộc tài khoản root.
 Nên chạy installer bằng user thường sẽ dùng OpenClaw lâu dài.
+
+<a id="kiem-tra-loi"></a>
 
 ## Kiểm tra lỗi cài đặt
 
@@ -159,6 +233,8 @@ Khi cài thất bại, script đọc log và in cách xử lý phù hợp cho c�
 
 Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem 100 dòng cuối của log.
 
+<a id="log-va-ma-thoat"></a>
+
 ## Log và mã thoát
 
 - User thường: `~/.local/state/openclaw-installer/`
@@ -177,6 +253,8 @@ Cuối mỗi lần chạy, script luôn in:
 - Bước lỗi và lệnh lỗi (nếu có)
 - Đường dẫn file log
 
+<a id="nguon-cai-dat"></a>
+
 ## Nguồn cài đặt
 
 Script tải installer qua HTTPS từ:
@@ -186,6 +264,8 @@ https://openclaw.ai/install.sh
 ```
 
 Installer được lưu tạm, ghi SHA-256 vào log để truy vết, sau đó bị xóa khi kết thúc.
+
+<a id="go-cai-dat"></a>
 
 ## Gỡ cài đặt
 
@@ -207,9 +287,11 @@ chmod +x uninstall-openclaw.sh
 Hoặc chạy trực tiếp từ GitHub:
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/uninstall-openclaw.sh | bash
+OC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/uninstall-openclaw.sh" | bash
 ```
+
+Hoặc dùng hàm `oc uninstall` ở mục [Cài nhanh](#cai-nhanh).
 
 Script yêu cầu nhập chính xác `UNINSTALL` trước khi xóa. Các chế độ khác:
 
@@ -225,6 +307,10 @@ Script yêu cầu nhập chính xác `UNINSTALL` trước khi xóa. Các chế �
 
 # Gỡ cả Node.js (có thể ảnh hưởng ứng dụng khác)
 ./uninstall-openclaw.sh --remove-node
+
+# Chạy trực tiếp từ GitHub với cùng tùy chọn
+curl -fsSL --proto '=https' --tlsv1.2 "$OC/uninstall-openclaw.sh" |
+  bash -s -- --keep-data
 ```
 
 Log gỡ cài đặt:

@@ -14,26 +14,53 @@
 set -Eeuo pipefail
 
 # ===== 1. Cấu hình mặc định =====
-# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+# Lấy epoch theo mili-giây; tự chuẩn hoá nếu `date` trả giây hoặc nano-giây.
 now_ms() {
-  local value
+  local value frac
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    value="${EPOCHREALTIME%[.,]*}"
+    frac="${EPOCHREALTIME#*[.,]}"
+    [[ "$frac" == "$EPOCHREALTIME" ]] && frac=""
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+      frac="${frac}000000"
+      printf '%s' "$(( 10#$value * 1000 + 10#${frac:0:3} ))"
+      return
+    fi
+  fi
   value="$(date +%s%3N 2>/dev/null || true)"
-  if [[ "$value" =~ ^[0-9]+$ ]]; then
-    printf '%s' "$value"
-  else
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
     printf '%s000' "$(date +%s)"
+  elif ((${#value} > 13)); then
+    printf '%s' "${value:0:13}"
+  elif ((${#value} < 13)); then
+    printf '%s%0*d' "$value" "$((13 - ${#value}))" 0
+  else
+    printf '%s' "$value"
   fi
 }
 
-# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+# Hiển thị thời lượng dễ đọc: ms, x.xs, Xm YYs, hoặc Xh Ym Zs.
 format_duration() {
-  local ms="$1" tenths
+  local ms="$1" total_s tenths h m s
+  ((ms < 0)) && ms=0
   if ((ms < 1000)); then
     printf '%sms' "$ms"
     return
   fi
   tenths=$(( (ms + 50) / 100 ))
-  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+  if ((tenths < 600)); then
+    printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+    return
+  fi
+  total_s=$(( (ms + 500) / 1000 ))
+  h=$(( total_s / 3600 ))
+  m=$(( (total_s % 3600) / 60 ))
+  s=$(( total_s % 60 ))
+  if ((h > 0)); then
+    printf '%dh %dm %ds' "$h" "$m" "$s"
+  else
+    printf '%dm %ds' "$m" "$s"
+  fi
 }
 
 STARTED_AT="$(now_ms)"
