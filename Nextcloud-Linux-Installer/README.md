@@ -280,6 +280,56 @@ Nếu chỉ còn bucket mà không còn database hoặc bản export, dữ liệ
 khôi phục thành tên file/thư mục. Khi đó giữ bucket làm lưu trữ và cài instance
 mới với bucket khác, trống.
 
+##### Khôi phục dữ liệu khi đã mất database
+
+Nếu không còn database/backup, vẫn có thể cứu **một phần** dữ liệu nhờ metadata
+mà Nextcloud ghi kèm mỗi object:
+
+```text
+x-amz-meta-original-path    : files/Documents/a.pdf
+x-amz-meta-original-storage : object::user:admin
+x-amz-meta-mimetype         : application/pdf
+```
+
+Dùng script `recover-s3-primary.sh` (chỉ đọc bucket, không sửa/xoá):
+
+```bash
+export NEXTCLOUD_S3_BUCKET='ngobao-nextcloud-s3-primary'
+export NEXTCLOUD_S3_ACCESS_KEY='...'
+export NEXTCLOUD_S3_SECRET_KEY='...'
+export NEXTCLOUD_S3_HOSTNAME='s3-hn1-api.longvan.vn'
+export NEXTCLOUD_S3_PATH_STYLE='true'
+
+# 1. Liệt kê trước, tạo manifest.csv
+bash recover-s3-primary.sh --inventory
+
+# 2. Tải thật, dựng lại cây thư mục
+bash recover-s3-primary.sh --download --output ~/nextcloud-recovered
+```
+
+Kết quả:
+
+```text
+nextcloud-recovered/
+├── admin/Documents/a.pdf          # có metadata
+├── admin/files_versions/...       # version cũ (nếu còn)
+├── _unnamed/123.pdf               # không có metadata, đặt tên theo urn:oid
+└── manifest.csv
+```
+
+Giới hạn cần biết:
+
+- File bị đổi tên sau khi upload có thể vẫn mang đường dẫn cũ.
+- Object không có metadata chỉ còn dạng `_unnamed/<fileid>`; phân loại dựa vào
+  `ContentType` hoặc nội dung.
+- Share, quyền, lịch sử sửa đổi và trash không khôi phục được.
+- Nếu bucket dùng mã hoá phía server (SSE-C) hoặc mã hoá đầu cuối, cần đúng key
+  mới đọc được nội dung.
+- Object ở `GLACIER`/`DEEP_ARCHIVE` phải restore trước khi tải.
+
+Script cần `aws` CLI v2 và `python3`; mặc định chỉ liệt kê, phải truyền
+`--download` mới ghi file.
+
 Nếu lúc gỡ dùng `--keep-data` (không purge), kiểm tra dữ liệu còn lại trước khi
 cài lại:
 
