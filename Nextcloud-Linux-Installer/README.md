@@ -8,6 +8,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 ## Cài đặt
 
 - [Chọn đúng loại S3](#chon-loai-s3)
+- [So sánh hai phương án cài đặt](#so-sanh-phuong-an)
 - [Yêu cầu](#yeu-cau)
 - [Cổng HTTP (tùy chọn hoặc ngẫu nhiên)](#cong-http)
 - [Cài mặc định — S3 External Storage tùy chọn](#cai-mac-dinh)
@@ -51,6 +52,69 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 > `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
 > hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả file của
 > Joomla, WordPress, backup hoặc instance Nextcloud khác.
+
+<a id="so-sanh-phuong-an"></a>
+
+## So sánh hai phương án cài đặt
+
+### S3 External Storage — `install-nextcloud.sh`
+
+**Ưu điểm**
+
+- Giữ local primary; Nextcloud chạy như bản cài chuẩn, dễ hiểu và dễ gỡ.
+- Dùng được **bucket đã có dữ liệu** với tên file thật; có thể quét bằng
+  `files_external:scan`.
+- Không cần bucket độc quyền — có thể dùng chung với Joomla, WordPress, backup
+  nếu đặt prefix riêng.
+- Thêm, bớt hoặc đổi mount bất cứ lúc nào mà không phải cài lại.
+- Có thể mount nhiều bucket và gán theo user/nhóm.
+- Dữ liệu vẫn đọc được bằng công cụ S3 bên ngoài nếu có quyền.
+- Mất database không mất toàn bộ tên file; vẫn còn đường dẫn thật trên bucket.
+
+**Nhược điểm**
+
+- Mỗi lần duyệt/stat phụ thuộc S3 nên chậm hơn, tốn request hơn.
+- Quét bucket lớn tốn thời gian và chi phí API.
+- Phụ thuộc access key; đổi key phải sửa lại mount.
+- Dữ liệu chính vẫn nằm local nên không giải phóng dung lượng VM.
+- Một số tính năng hạn chế: background scan, share với session credentials,
+  đồng bộ thay đổi phải chờ quét.
+- Cấu hình S3 nằm trong `files_external`; nâng cấp/gỡ cài cần kiểm tra lại mount.
+
+### S3 Primary Storage — `install-nextcloud-s3.sh`
+
+**Ưu điểm**
+
+- Hiệu năng tốt hơn: metadata nằm trong database, duyệt thư mục không gọi S3.
+- Toàn bộ file người dùng trên S3; VM chỉ còn code, database và cache.
+- Upload lớn/multipart ổn định, phù hợp kho dữ liệu tăng liên tục.
+- Một bucket cho mọi user, vận hành đơn giản hơn nhiều mount.
+- Object key dạng `urn:oid:<fileid>` nên không lộ tên file ra ngoài.
+- Không cần quét lại bucket khi khởi động.
+
+**Nhược điểm**
+
+- Bắt buộc **bucket mới, hoàn toàn trống**; không dùng lại bucket có dữ liệu.
+- Bucket phải **độc quyền**, không chia sẻ với ứng dụng hay instance khác.
+- Database là bắt buộc: mất database thì object chỉ còn là blob vô danh.
+- Không có chuyển đổi tại chỗ; phải cài mới rồi copy dữ liệu qua Nextcloud.
+- Backup phức tạp hơn: `nextcloud.export` không chứa object S3, phải backup cả
+  database và bucket.
+- Không đọc file trực tiếp ngoài Nextcloud.
+- Không mount theo user/nhóm, không scan/import object có sẵn.
+- Khôi phục cần đúng database + `config.php`; đổi bucket/credentials phải sửa
+  cấu hình.
+
+### Chọn khi nào
+
+| Nhu cầu | Chọn |
+|---|---|
+| Dùng lại bucket đã có file, hoặc chia sẻ bucket với ứng dụng khác | S3 External |
+| Cần đọc file trực tiếp bằng S3 tool/rclone | S3 External |
+| Muốn thêm/bớt kho ngoài mà không cài lại | S3 External |
+| Dữ liệu lớn, cần hiệu năng và mở rộng dung lượng | S3 Primary |
+| Muốn toàn bộ file nằm ngoài VM, không tăng dung lượng local | S3 Primary |
+| Chấp nhận quản lý database + bucket như một cặp backup | S3 Primary |
 
 <a id="yeu-cau"></a>
 
