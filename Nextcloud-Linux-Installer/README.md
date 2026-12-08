@@ -713,6 +713,18 @@ Mặc định script sẽ **export database + config trước khi gỡ**, sau đ
 xóa dữ liệu, xóa file thông tin đăng nhập và **đóng cổng HTTP đã mở lúc cài**;
 nhập `UNINSTALL` để xác nhận.
 
+Khi chạy tương tác, script hỏi chọn cách gỡ:
+
+```text
+1) Export database/config, gỡ snap, XÓA dữ liệu (mặc định)
+2) Export database/config, gỡ snap, GIỮ dữ liệu
+3) Không export, gỡ snap, XÓA dữ liệu
+4) Hủy
+```
+
+Sau khi chọn, vẫn phải nhập `UNINSTALL`. Khi dùng `--yes` hoặc các flag bên dưới,
+script bỏ qua menu và dùng đúng lựa chọn đã chỉ định.
+
 Bản export được copy ra ngoài `/var/snap/nextcloud` để không bị purge xoá:
 
 ```text

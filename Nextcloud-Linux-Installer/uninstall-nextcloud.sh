@@ -63,10 +63,12 @@ format_duration() {
 
 STARTED_AT="$(now_ms)"
 KEEP_DATA="${NEXTCLOUD_UNINSTALL_KEEP_DATA:-0}"
+KEEP_DATA_EXPLICIT=0
 ASSUME_YES="${NEXTCLOUD_UNINSTALL_YES:-0}"
 DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
 # Export database/config trước khi gỡ, bật mặc định để không mất metadata.
 EXPORT_ENABLED="${NEXTCLOUD_UNINSTALL_EXPORT:-1}"
+EXPORT_EXPLICIT=0
 EXPORT_DEST="${NEXTCLOUD_UNINSTALL_EXPORT_DIR:-}"
 EXPORT_NOTE=""
 EXPORT_PATH=""
@@ -137,6 +139,7 @@ Sử dụng:
   ./${SCRIPT_NAME} [tùy chọn]
 
 Mặc định:
+  - Khi chạy tương tác, hỏi chọn: giữ/xóa dữ liệu và có/không export
   - Export database + config trước khi gỡ (khuyến nghị)
   - Gỡ Nextcloud Snap
   - XÓA dữ liệu tại /var/snap/nextcloud
@@ -168,10 +171,12 @@ parse_args() {
     case "$1" in
       --keep-data)
         KEEP_DATA=1
+        KEEP_DATA_EXPLICIT=1
         shift
         ;;
       --no-export)
         EXPORT_ENABLED=0
+        EXPORT_EXPLICIT=1
         shift
         ;;
       --export-dir)
@@ -208,6 +213,10 @@ parse_args() {
     die "NEXTCLOUD_UNINSTALL_DRY_RUN chỉ nhận 0 hoặc 1."
   [[ "$EXPORT_ENABLED" =~ ^[01]$ ]] ||
     die "NEXTCLOUD_UNINSTALL_EXPORT chỉ nhận 0 hoặc 1."
+
+  [[ -n "${NEXTCLOUD_UNINSTALL_KEEP_DATA+x}" ]] && KEEP_DATA_EXPLICIT=1
+  [[ -n "${NEXTCLOUD_UNINSTALL_EXPORT+x}" ]] && EXPORT_EXPLICIT=1
+  return 0
 }
 
 # ===== 4. Thông tin hệ thống và quyền =====
@@ -428,6 +437,50 @@ export_before_uninstall() {
 }
 
 # ===== 5. Xác nhận và kế hoạch =====
+# Menu chọn cách gỡ khi chạy tương tác: có/không export, giữ/xóa dữ liệu.
+prompt_uninstall_choice() {
+  local choice default_choice=1
+
+  ((KEEP_DATA)) && default_choice=2
+  ((EXPORT_ENABLED == 0)) && default_choice=3
+
+  while :; do
+    printf '\nChọn cách gỡ:\n' >&3
+    printf '  1) Export database/config, gỡ snap, XÓA dữ liệu (mặc định)\n' >&3
+    printf '  2) Export database/config, gỡ snap, GIỮ dữ liệu\n' >&3
+    printf '  3) Không export, gỡ snap, XÓA dữ liệu\n' >&3
+    printf '  4) Hủy\n' >&3
+    printf 'Chọn [%s]: ' "$default_choice" >&3
+
+    IFS= read -r choice <&3 || die "Đã hủy gỡ cài đặt."
+    choice="${choice:-$default_choice}"
+
+    case "$choice" in
+      1)
+        KEEP_DATA=0
+        EXPORT_ENABLED=1
+        return 0
+        ;;
+      2)
+        KEEP_DATA=1
+        EXPORT_ENABLED=1
+        return 0
+        ;;
+      3)
+        KEEP_DATA=0
+        EXPORT_ENABLED=0
+        return 0
+        ;;
+      4)
+        die "Đã hủy gỡ cài đặt."
+        ;;
+      *)
+        printf 'Lựa chọn không hợp lệ: %s\n' "$choice" >&3
+        ;;
+    esac
+  done
+}
+
 # Hỏi xác nhận bằng cách nhập UNINSTALL, trừ khi --yes/--dry-run.
 confirm_uninstall() {
   local answer="" data_message="XÓA VĨNH VIỄN dữ liệu /var/snap/nextcloud"
@@ -439,18 +492,25 @@ confirm_uninstall() {
 
   [[ "$DRY_RUN" -eq 1 || "$ASSUME_YES" -eq 1 ]] && return 0
 
-  if [[ "$KEEP_DATA" -eq 1 ]]; then
-    data_message="giữ dữ liệu /var/snap/nextcloud"
-  fi
-
   if ! exec 3<>/dev/tty; then
     die "Không có terminal để xác nhận. Dùng --yes trong CI/headless."
+  fi
+
+  # Nếu người dùng chưa chỉ định bằng flag/biến môi trường, cho chọn.
+  if (( ! KEEP_DATA_EXPLICIT && ! EXPORT_EXPLICIT )); then
+    prompt_uninstall_choice
+  fi
+
+  if [[ "$KEEP_DATA" -eq 1 ]]; then
+    data_message="giữ dữ liệu /var/snap/nextcloud"
   fi
 
   log "INFO" "Đang chờ xác nhận: nhập UNINSTALL để gỡ."
   printf '\nCẢNH BÁO: thao tác sẽ gỡ Nextcloud Snap và %s.\n' "$data_message" >&3
   if ((EXPORT_ENABLED)); then
     printf 'Database và config sẽ được export trước khi gỡ.\n' >&3
+  else
+    printf 'KHÔNG export database/config trước khi gỡ.\n' >&3
   fi
   printf 'Nhập UNINSTALL để tiếp tục: ' >&3
   IFS= read -r answer <&3 || true
