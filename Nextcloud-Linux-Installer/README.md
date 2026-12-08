@@ -274,6 +274,8 @@ sudo snap restart nextcloud.apache
 sudo ufw allow 24081/tcp
 ```
 
+<a id="chuyen-vm-khac"></a>
+
 ##### Chuyển sang VM khác
 
 Bucket S3 không nằm trong bản export, nên chuyển VM chỉ cần mang database +
@@ -777,8 +779,23 @@ Dùng script (khuyến nghị):
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh | bash
 ```
 
-Mặc định script sẽ gỡ snap, **xóa dữ liệu**, xóa file thông tin đăng nhập và
-**đóng cổng HTTP đã mở lúc cài**; nhập `UNINSTALL` để xác nhận.
+Mặc định script sẽ **export database + config trước khi gỡ**, sau đó gỡ snap,
+xóa dữ liệu, xóa file thông tin đăng nhập và **đóng cổng HTTP đã mở lúc cài**;
+nhập `UNINSTALL` để xác nhận.
+
+Bản export được copy ra ngoài `/var/snap/nextcloud` để không bị purge xoá:
+
+```text
+~/nextcloud-backup-<timestamp>/
+├── database.sql
+├── config.php
+└── apps/
+```
+
+Mặc định export dùng `-abc` (app + database + config), không gồm data local.
+Với **S3 Primary**, object trên S3 không nằm trong export; bucket vẫn giữ nguyên
+và có thể dùng lại bằng `nextcloud.import` (xem
+[Đã có bucket Primary cũ thì sao?](#s3-primary-cu)).
 
 Script tự đọc cổng HTTP từ Snap (`snap get nextcloud ports.http`) **trước khi
 gỡ**, sau đó kiểm tra UFW và chỉ xoá đúng rule `ALLOW` của cổng đó, ví dụ
@@ -790,6 +807,21 @@ SSH hay các rule khác.
 curl -fsSL --proto '=https' --tlsv1.2 \
   https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
   bash -s -- --keep-data
+
+# Bỏ qua export database/config (mặc định là có export)
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --no-export --yes
+
+# Export kèm data local (có thể rất lớn)
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --export-data --yes
+
+# Chọn thư mục nhận bản export
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+  bash -s -- --export-dir /mnt/backup --yes
 
 # Không hỏi xác nhận
 curl -fsSL --proto '=https' --tlsv1.2 \
@@ -816,12 +848,13 @@ sudo ufw status numbered
 ```
 
 Tổng kết của script luôn in dòng `Firewall` cho biết đã đóng cổng hay chưa. Nếu
-chưa đóng được, script in lệnh cần chạy thủ công.
+chưa đóng được, script in lệnh cần chạy thủ công, và dòng `Export DB` cho biết
+đường dẫn bản export.
 
-> Nếu cần sao lưu trước khi xóa, chạy `sudo nextcloud.export` khi Nextcloud còn
-> hoạt động. Với **S3 Primary**, export không chứa object trên S3; xem
-> [Đã có bucket Primary cũ thì sao?](#s3-primary-cu) để backup/import đúng cách
-> và nhớ copy thư mục backup ra ngoài `/var/snap/nextcloud` trước khi purge.
+> Export mặc định không chứa data local và **không** chứa object trên S3. Nếu cần
+> mang sang VM khác, xem [Chuyển sang VM khác](#chuyen-vm-khac) và dùng
+> `nextcloud.import <thư-mục-export>`. Nếu export thất bại, script dừng trước khi
+> gỡ; dùng `--no-export` nếu vẫn muốn bỏ qua.
 
 <a id="bien-moi-truong"></a>
 

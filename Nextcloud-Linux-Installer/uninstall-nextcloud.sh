@@ -38,6 +38,12 @@ STARTED_AT="$(now_ms)"
 KEEP_DATA="${NEXTCLOUD_UNINSTALL_KEEP_DATA:-0}"
 ASSUME_YES="${NEXTCLOUD_UNINSTALL_YES:-0}"
 DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
+# Export database/config trước khi gỡ, bật mặc định để không mất metadata.
+EXPORT_ENABLED="${NEXTCLOUD_UNINSTALL_EXPORT:-1}"
+EXPORT_INCLUDE_DATA="${NEXTCLOUD_UNINSTALL_EXPORT_DATA:-0}"
+EXPORT_DEST="${NEXTCLOUD_UNINSTALL_EXPORT_DIR:-}"
+EXPORT_NOTE=""
+EXPORT_PATH=""
 HTTP_PORT_OVERRIDE="${NEXTCLOUD_UNINSTALL_HTTP_PORT:-}"
 # Cổng HTTP phát hiện từ Snap và kết quả xử lý firewall để in trong tổng kết.
 NC_HTTP_PORT=""
@@ -104,6 +110,7 @@ Sử dụng:
   ./${SCRIPT_NAME} [tùy chọn]
 
 Mặc định:
+  - Export database + config trước khi gỡ (khuyến nghị)
   - Gỡ Nextcloud Snap
   - XÓA dữ liệu tại /var/snap/nextcloud
   - Xóa file ~/nextcloud-credentials.txt
@@ -111,13 +118,19 @@ Mặc định:
   - Giữ nguyên snapd và các snap khác
 
 Tùy chọn:
-  --keep-data    Chỉ gỡ snap, giữ dữ liệu và file thông tin đăng nhập
-  --yes, -y      Không hỏi xác nhận
-  --dry-run      Chỉ hiện kế hoạch, không thay đổi hệ thống
-  -h, --help     Hiện trợ giúp
+  --keep-data      Chỉ gỡ snap, giữ dữ liệu và file thông tin đăng nhập
+  --no-export      Không export database/config trước khi gỡ
+  --export-data    Export kèm data local (có thể rất lớn; S3 object không nằm trong export)
+  --export-dir DIR Thư mục nhận bản export (mặc định: ~/nextcloud-backup-<timestamp>)
+  --yes, -y        Không hỏi xác nhận
+  --dry-run        Chỉ hiện kế hoạch, không thay đổi hệ thống
+  -h, --help       Hiện trợ giúp
 
 Biến môi trường tương đương:
   NEXTCLOUD_UNINSTALL_KEEP_DATA=0|1
+  NEXTCLOUD_UNINSTALL_EXPORT=0|1
+  NEXTCLOUD_UNINSTALL_EXPORT_DATA=0|1
+  NEXTCLOUD_UNINSTALL_EXPORT_DIR=<thư mục>
   NEXTCLOUD_UNINSTALL_YES=0|1
   NEXTCLOUD_UNINSTALL_DRY_RUN=0|1
   NEXTCLOUD_UNINSTALL_HTTP_PORT=<cổng>   # ghi đè cổng cần đóng
@@ -129,6 +142,21 @@ parse_args() {
     case "$1" in
       --keep-data)
         KEEP_DATA=1
+        shift
+        ;;
+      --no-export)
+        EXPORT_ENABLED=0
+        shift
+        ;;
+      --export-data)
+        EXPORT_ENABLED=1
+        EXPORT_INCLUDE_DATA=1
+        shift
+        ;;
+      --export-dir)
+        shift
+        [[ $# -gt 0 && -n "$1" ]] || die "--export-dir cần đường dẫn."
+        EXPORT_DEST="$1"
         shift
         ;;
       --yes | -y)
@@ -157,6 +185,10 @@ parse_args() {
     die "NEXTCLOUD_UNINSTALL_YES chỉ nhận 0 hoặc 1."
   [[ "$DRY_RUN" =~ ^[01]$ ]] ||
     die "NEXTCLOUD_UNINSTALL_DRY_RUN chỉ nhận 0 hoặc 1."
+  [[ "$EXPORT_ENABLED" =~ ^[01]$ ]] ||
+    die "NEXTCLOUD_UNINSTALL_EXPORT chỉ nhận 0 hoặc 1."
+  [[ "$EXPORT_INCLUDE_DATA" =~ ^[01]$ ]] ||
+    die "NEXTCLOUD_UNINSTALL_EXPORT_DATA chỉ nhận 0 hoặc 1."
 }
 
 # ===== 4. Thông tin hệ thống và quyền =====
@@ -288,6 +320,78 @@ verify_firewall() {
   fi
 }
 
+# Kiểm tra Nextcloud đã được cấu hình (installed: true) hay chưa.
+nextcloud_is_installed() {
+  local out
+  out="$(as_root nextcloud.occ status 2>/dev/null || true)"
+  grep -q 'installed: true' <<<"$out"
+}
+
+# Export database + config trước khi gỡ để có thể khôi phục trên VM khác.
+# Mặc định bật; tắt bằng --no-export.
+export_before_uninstall() {
+  local args=(-abc) newest base dest
+
+  if ((EXPORT_ENABLED == 0)); then
+    EXPORT_NOTE="đã tắt bằng --no-export"
+    log "INFO" "Bỏ qua export database/config."
+    return 0
+  fi
+
+  if ! snap_installed || ! nextcloud_is_installed; then
+    EXPORT_NOTE="chưa cài/cấu hình; bỏ qua"
+    log "INFO" "Nextcloud chưa cài hoặc chưa cấu hình; bỏ qua export."
+    return 0
+  fi
+
+  if ((EXPORT_INCLUDE_DATA)); then
+    args=(-abcd)
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    EXPORT_NOTE="sẽ export nextcloud.export ${args[*]}"
+    log "INFO" "[dry-run] Sẽ chạy: nextcloud.export ${args[*]}"
+    log "INFO" "[dry-run] Sẽ copy bản export ra ngoài /var/snap/nextcloud."
+    return 0
+  fi
+
+  log "INFO" "Đang export database + config: nextcloud.export ${args[*]}..."
+  if ! as_root nextcloud.export "${args[@]}"; then
+    die "Export thất bại; chưa gỡ gì. Dùng --no-export nếu muốn bỏ qua export."
+  fi
+
+  newest="$(as_root find /var/snap/nextcloud/common/backups \
+    -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null |
+    sort -n | tail -n 1 | cut -d' ' -f2-)" || true
+
+  if [[ -z "$newest" ]]; then
+    die "Không tìm thấy thư mục export sau khi chạy nextcloud.export."
+  fi
+
+  base="$(basename "$newest")"
+  dest="${EXPORT_DEST:-$HOME/nextcloud-backup-$base}"
+
+  as_root mkdir -p "$(dirname "$dest")" ||
+    die "Không tạo được thư mục đích cho bản export: $(dirname "$dest")."
+  if [[ -e "$dest" ]]; then
+    die "Đích export đã tồn tại: $dest. Chọn --export-dir khác."
+  fi
+  as_root cp -a "$newest" "$dest" ||
+    die "Không copy được bản export ra $dest."
+
+  # Trả quyền cho user đang chạy script nếu không phải root.
+  if [[ "$EUID" -ne 0 ]]; then
+    as_root chown -R "$(id -u):$(id -g)" "$dest" 2>/dev/null || true
+  fi
+
+  EXPORT_PATH="$dest"
+  EXPORT_NOTE="đã export vào $dest"
+  log "INFO" "Đã export database/config: $dest"
+  if ((EXPORT_INCLUDE_DATA == 0)); then
+    log "INFO" "Bản export không gồm data local; object trên S3 không nằm trong export."
+  fi
+}
+
 # ===== 5. Xác nhận và kế hoạch =====
 # Hỏi xác nhận bằng cách nhập UNINSTALL, trừ khi --yes/--dry-run.
 confirm_uninstall() {
@@ -310,6 +414,9 @@ confirm_uninstall() {
 
   log "INFO" "Đang chờ xác nhận: nhập UNINSTALL để gỡ."
   printf '\nCẢNH BÁO: thao tác sẽ gỡ Nextcloud Snap và %s.\n' "$data_message" >&3
+  if ((EXPORT_ENABLED)); then
+    printf 'Database và config sẽ được export trước khi gỡ.\n' >&3
+  fi
   printf 'Nhập UNINSTALL để tiếp tục: ' >&3
   IFS= read -r answer <&3 || true
   exec 3>&-
@@ -334,6 +441,7 @@ show_plan() {
   fi
 
   log "INFO" "Kế hoạch: gỡ snap nextcloud; $data_action; $cred_action; đóng cổng TCP/${NC_HTTP_PORT:-?} trên UFW nếu có rule."
+  [[ -z "$EXPORT_NOTE" ]] || log "INFO" "Export database/config: $EXPORT_NOTE."
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "INFO" "[dry-run] Không thực hiện thay đổi nào."
   fi
@@ -486,6 +594,9 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'Nextcloud  : %s (snap)\n' "$snap_state"
   printf 'Dữ liệu    : %s\n' "$data_state"
+  if [[ -n "$EXPORT_NOTE" ]]; then
+    printf 'Export DB  : %s\n' "$EXPORT_NOTE"
+  fi
   if [[ -n "$NC_HTTP_PORT" ]]; then
     printf 'Cổng HTTP  : %s\n' "$NC_HTTP_PORT"
     [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
@@ -563,6 +674,7 @@ main() {
   else
     log "INFO" "Không có Snap và không có NEXTCLOUD_UNINSTALL_HTTP_PORT; bỏ qua kiểm tra cổng."
   fi
+  run_step "Export database trước khi gỡ" export_before_uninstall
   run_step "Hiển thị kế hoạch" show_plan
 
   if [[ "$DRY_RUN" -eq 0 ]]; then
