@@ -25,6 +25,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [S3 Primary Storage khác gì?](#s3-primary-khac-gi)
   - [Cấu hình khác](#cau-hinh-khac)
   - [Gỡ cài đặt](#go-cai-dat)
+- [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac)
 - [Tùy chọn qua biến môi trường](#bien-moi-truong)
 - [Lưu ý](#luu-y)
 - [Log](#log)
@@ -197,146 +198,13 @@ Khôi phục đúng cách là dùng bản backup của instance cũ.
 > config, app và data local. Vì vậy phải giữ nguyên bucket; export/import chỉ
 > khôi phục phần metadata còn thiếu.
 
-##### 1. Export trước khi gỡ
+Quy trình đầy đủ nằm ở mục
+[Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac). Điểm cần nhớ:
 
-Chạy khi instance cũ còn hoạt động:
-
-```bash
-sudo nextcloud.export
-```
-
-Mặc định tương đương `-abcd`: app, database, config, data. Kết quả nằm trong:
-
-```text
-/var/snap/nextcloud/common/backups/<timestamp>/
-```
-
-**Sao chép thư mục backup ra ngoài `/var/snap/nextcloud`** trước khi purge, vì
-`snap remove --purge` sẽ xoá luôn thư mục này:
-
-```bash
-sudo cp -a /var/snap/nextcloud/common/backups/<timestamp> \
-  /root/nextcloud-backup-<timestamp>
-```
-
-Nếu chỉ cần metadata (khuyến nghị cho S3 Primary), có thể export gọn hơn:
-
-```bash
-sudo nextcloud.export -abc   # app + database + config, bỏ data local
-```
-
-##### 2. Cài lại Snap
-
-```bash
-sudo snap install nextcloud
-```
-
-Không chạy `install-nextcloud-s3.sh`, không mở trang setup web và không tạo admin
-mới. `nextcloud.import` sẽ thay database và `config.php` bằng bản backup.
-
-##### 3. Import bản backup
-
-Đưa backup vào nơi Snap đọc được (phải nằm trong `common`/`current`, chủ sở hữu
-`root`):
-
-```bash
-sudo cp -a /root/nextcloud-backup-<timestamp> \
-  /var/snap/nextcloud/common/restore
-sudo chown -R root:root /var/snap/nextcloud/common/restore
-
-sudo nextcloud.import /var/snap/nextcloud/common/restore
-```
-
-`nextcloud.import` nhận **thư mục backup**, không phải file nén. Nó khôi phục
-database, `config.php` (gồm `objectstore` trỏ đúng bucket cũ) và data local; sau
-đó bucket có sẵn object được dùng lại, không cần bucket trống.
-
-Muốn bỏ qua data local (S3 Primary thường không cần):
-
-```bash
-sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
-```
-
-##### 4. Kiểm tra sau import
-
-```bash
-sudo nextcloud.occ status
-sudo nextcloud.occ files:scan --all
-sudo nextcloud.occ files:object:list
-```
-
-Sau đó đăng nhập bằng tài khoản admin cũ. Nếu cần đổi cổng HTTP vì lần cài trước
-dùng cổng khác, đặt lại:
-
-```bash
-sudo snap set nextcloud ports.http=24081
-sudo snap restart nextcloud.apache
-sudo ufw allow 24081/tcp
-```
-
-<a id="chuyen-vm-khac"></a>
-
-##### Chuyển sang VM khác
-
-Bucket S3 không nằm trong bản export, nên chuyển VM chỉ cần mang database +
-`config.php` sang máy mới. Cùng bucket cũ được dùng lại.
-
-**Trên VM cũ:**
-
-```bash
-sudo nextcloud.export
-# Lấy tên thư mục backup vừa tạo
-sudo ls -1 /var/snap/nextcloud/common/backups | tail -n 1
-sudo tar -C /var/snap/nextcloud/common/backups \
-  -czf /tmp/nextcloud-export.tar.gz <timestamp>
-scp /tmp/nextcloud-export.tar.gz user@vm-moi:/tmp/
-```
-
-Ngay sau khi export xong, dừng instance cũ để hai máy không cùng ghi vào bucket:
-
-```bash
-sudo snap stop nextcloud
-```
-
-**Trên VM mới:**
-
-```bash
-sudo snap install nextcloud
-sudo mkdir -p /var/snap/nextcloud/common/restore
-sudo tar -C /var/snap/nextcloud/common/restore \
-  --strip-components=1 -xzf /tmp/nextcloud-export.tar.gz
-sudo chown -R root:root /var/snap/nextcloud/common/restore
-sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
-```
-
-Không chạy installer, không mở trang setup, không tạo admin mới.
-
-**Cấu hình lại phần nằm ngoài bản export:**
-
-```bash
-sudo snap set nextcloud ports.http=24081
-sudo snap restart nextcloud.apache
-sudo ufw allow 24081/tcp
-sudo nextcloud.occ config:system:set trusted_domains 2 --value=203.0.113.10   # thay bằng IP/domain mới
-sudo nextcloud.occ config:system:set overwrite.cli.url --value=http://203.0.113.10:24081
-```
-
-Kiểm tra:
-
-```bash
-sudo nextcloud.occ status
-sudo nextcloud.occ files:scan --all
-```
-
-Lưu ý:
-
-- `nextcloud.export` **không** chứa object S3, không chứa `snap set` (cổng HTTP),
-  không chứa rule UFW, không chứa chứng chỉ HTTPS.
-- Phải dùng cùng channel/phiên bản Snap để import an toàn.
-- Chỉ một VM được truy cập bucket tại một thời điểm; VM cũ phải dừng hoặc đã gỡ.
-- VM mới cần truy cập được endpoint S3 và dùng đúng access key cũ (đã nằm trong
-  `config.php` được import).
-- Nếu chưa có SSH, dùng web console của nhà cung cấp cho cả hai bước.
+- Giữ nguyên bucket; không cài mới rồi trỏ vào bucket đã có object.
+- Export bằng `sudo nextcloud.export -abc` trước khi gỡ.
+- Copy bản export ra ngoài `/var/snap/nextcloud` trước khi purge.
+- Import bằng `nextcloud.import` với **thư mục** export, không phải file nén.
 
 ##### Nếu không còn backup
 
@@ -860,9 +728,174 @@ chưa đóng được, script in lệnh cần chạy thủ công, và dòng `Exp
 đường dẫn bản export.
 
 > Export mặc định không chứa data local và **không** chứa object trên S3. Nếu cần
-> mang sang VM khác, xem [Chuyển sang VM khác](#chuyen-vm-khac) và dùng
+> mang sang VM khác, xem
+> [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac) và dùng
 > `nextcloud.import <thư-mục-export>`. Nếu export thất bại, script dừng trước khi
 > gỡ; dùng `--no-export` nếu vẫn muốn bỏ qua.
+
+<a id="chuyen-may-khac"></a>
+
+## Chuyển Nextcloud sang máy chủ khác
+
+Quy trình dùng `nextcloud.export` / `nextcloud.import` của Snap. Áp dụng cho cả
+local primary và S3 Primary, nhưng khác nhau ở phần data:
+
+| Loại lưu trữ | Export | Ghi chú |
+|---|---|---|
+| Local primary | `sudo nextcloud.export -abcd` | Phải gồm `-d`, nếu không mất file người dùng |
+| S3 Primary | `sudo nextcloud.export -abc` | Object nằm trên S3, không nằm trong export |
+
+### 1. Chuẩn bị
+
+- Cùng channel/phiên bản Snap ở máy cũ và máy mới.
+- Máy mới truy cập được endpoint S3 (nếu dùng S3 Primary).
+- Đủ dung lượng cho bản export.
+
+### 2. Trên máy cũ: export
+
+```bash
+# S3 Primary
+sudo nextcloud.export -abc
+
+# Local primary (kèm toàn bộ file người dùng)
+sudo nextcloud.export -abcd
+```
+
+Lấy thư mục vừa tạo:
+
+```bash
+sudo ls -1dt /var/snap/nextcloud/common/backups/* | head -n 1
+```
+
+Đóng gói và chuyển sang máy mới:
+
+```bash
+LATEST="$(sudo ls -1dt /var/snap/nextcloud/common/backups/* | head -n 1)"
+sudo tar -C /var/snap/nextcloud/common/backups \
+  -czf /tmp/nextcloud-export.tar.gz "$(basename "$LATEST")"
+scp /tmp/nextcloud-export.tar.gz user@may-moi:/tmp/
+```
+
+Ngay sau khi export xong, dừng instance cũ:
+
+```bash
+sudo snap stop nextcloud
+```
+
+Với S3 Primary, việc này tránh hai máy cùng ghi vào một bucket.
+
+### 3. Trên máy mới: cài Snap
+
+```bash
+sudo snap install nextcloud
+```
+
+Không chạy installer, không mở trang setup, không tạo admin mới.
+
+### 4. Import
+
+```bash
+sudo mkdir -p /var/snap/nextcloud/common/restore
+sudo tar -C /var/snap/nextcloud/common/restore \
+  --strip-components=1 -xzf /tmp/nextcloud-export.tar.gz
+sudo chown -R root:root /var/snap/nextcloud/common/restore
+sudo chmod 750 /var/snap/nextcloud/common/restore
+
+sudo ls -la /var/snap/nextcloud/common/restore   # phải có database.sql, config.php
+```
+
+Import (bản `-abc`):
+
+```bash
+sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
+```
+
+Bản `-abcd`:
+
+```bash
+sudo nextcloud.import /var/snap/nextcloud/common/restore
+```
+
+`nextcloud.import` nhận **thư mục**, không nhận file nén, và đường dẫn phải nằm
+trong `/var/snap/nextcloud/common` hoặc `current`.
+
+### 5. Cấu hình lại phần ngoài bản export
+
+```bash
+sudo snap set nextcloud ports.http=24081
+sudo snap restart nextcloud.apache
+sudo ufw allow 24081/tcp
+
+# Thay bằng IP/domain THẬT của máy mới, không kèm http:// hay :port
+sudo nextcloud.occ config:system:set trusted_domains 2 --value=203.0.113.10
+sudo nextcloud.occ config:system:get trusted_domains
+
+sudo nextcloud.occ config:system:set overwrite.cli.url \
+  --value=http://203.0.113.10:24081
+```
+
+Nếu chưa rõ index nào trống, xem danh sách trước rồi chọn index lớn hơn:
+
+```bash
+sudo nextcloud.occ config:system:get trusted_domains
+```
+
+### 6. Kiểm tra
+
+```bash
+sudo nextcloud.occ status
+sudo nextcloud.occ user:list
+sudo nextcloud.occ files:object:list
+```
+
+Với S3 Primary, `occ files:scan --all` báo `0` là bình thường (scanner rỗng).
+Kiểm tra database thật sự có file:
+
+```bash
+sudo nextcloud.mysql-client -e \
+  "SELECT COUNT(*) AS files FROM nextcloud.oc_filecache WHERE path LIKE 'files/%';"
+```
+
+Mở `http://203.0.113.10:24081` (thay bằng IP thật) và đăng nhập bằng tài khoản cũ.
+
+### 7. Nếu quên mật khẩu admin
+
+```bash
+sudo nextcloud.occ user:list
+sudo nextcloud.occ user:resetpassword admin
+```
+
+Không tương tác:
+
+```bash
+OC_PASS='MatKhauMoiManh123' \
+  sudo -E nextcloud.occ user:resetpassword --password-from-env admin
+```
+
+### 8. Chỉ gỡ máy cũ sau khi xác nhận
+
+Chạy vài ngày trên máy mới, kiểm tra file/share, rồi mới gỡ máy cũ. Giữ bản
+export ở nơi khác cho tới khi chắc chắn.
+
+### Lỗi thường gặp
+
+| Hiện tượng | Nguyên nhân / cách xử lý |
+|---|---|
+| `Truy cập qua tên miền không đáng tin` | `trusted_domains` còn IP cũ hoặc bị đặt thành placeholder `IP-MOI`. Đặt lại bằng IP thật, không kèm cổng |
+| `files:scan --all` báo 0 với S3 | Bình thường; kiểm tra `oc_filecache` hoặc đăng nhập web |
+| `Missing parameter <backup dir>` | Truyền thư mục export, không truyền file `.tar.gz` |
+| `Unable to import database` | `database.sql` rỗng/hỏng hoặc thiếu dung lượng |
+| Import xong nhưng không thấy file | Bản export thiếu `-b`, hoặc import nhầm thư mục; kiểm tra `oc_filecache` |
+| Không đăng nhập được | Dùng `occ user:list`, sau đó `occ user:resetpassword` |
+| Máy mới không mở được file S3 | Sai endpoint/quyền S3; kiểm tra `config.php` và kết nối mạng |
+
+### Lưu ý
+
+- `nextcloud.export` không chứa object S3, không chứa `snap set` (cổng HTTP),
+  rule UFW hay chứng chỉ HTTPS.
+- `nextcloud.import` thay database và `config.php` hiện có bằng bản backup.
+- Chỉ một máy được dùng bucket S3 tại một thời điểm.
+- Nếu không có SSH, dùng web console của nhà cung cấp cho cả hai máy.
 
 <a id="bien-moi-truong"></a>
 
