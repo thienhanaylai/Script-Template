@@ -202,7 +202,7 @@ Quy trình đầy đủ nằm ở mục
 [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac). Điểm cần nhớ:
 
 - Giữ nguyên bucket; không cài mới rồi trỏ vào bucket đã có object.
-- Export bằng `sudo nextcloud.export -abc` trước khi gỡ.
+- Export bằng `sudo nextcloud.export` trước khi gỡ.
 - Copy bản export ra ngoài `/var/snap/nextcloud` trước khi purge.
 - Import bằng `nextcloud.import` với **thư mục** export, không phải file nén.
 
@@ -668,9 +668,9 @@ Có thể chọn chỗ khác bằng `--export-dir`, miễn là **ngoài**
 --export-dir /root/nc-backup
 ```
 
-Mặc định export dùng `-abc` (app + database + config), không gồm data local.
-Với **S3 Primary**, object trên S3 không nằm trong export; bucket vẫn giữ nguyên
-và có thể dùng lại bằng `nextcloud.import` (xem
+Mặc định script chạy `nextcloud.export` (app + database + config + data local),
+rồi copy bản export ra ngoài. Với **S3 Primary**, object trên S3 không nằm trong
+export; bucket vẫn giữ nguyên và có thể dùng lại bằng `nextcloud.import` (xem
 [Đã có bucket Primary cũ thì sao?](#s3-primary-cu)).
 
 Script tự đọc cổng HTTP từ Snap (`snap get nextcloud ports.http`) **trước khi
@@ -688,11 +688,6 @@ curl -fsSL --proto '=https' --tlsv1.2 \
 curl -fsSL --proto '=https' --tlsv1.2 \
   https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
   bash -s -- --no-export --yes
-
-# Export kèm data local (có thể rất lớn)
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
-  bash -s -- --export-data --yes
 
 # Chọn thư mục nhận bản export
 curl -fsSL --proto '=https' --tlsv1.2 \
@@ -727,7 +722,7 @@ Tổng kết của script luôn in dòng `Firewall` cho biết đã đóng cổn
 chưa đóng được, script in lệnh cần chạy thủ công, và dòng `Export DB` cho biết
 đường dẫn bản export.
 
-> Export mặc định không chứa data local và **không** chứa object trên S3. Nếu cần
+> Export **không** chứa object trên S3. Nếu cần
 > mang sang VM khác, xem
 > [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac) và dùng
 > `nextcloud.import <thư-mục-export>`. Nếu export thất bại, script dừng trước khi
@@ -737,13 +732,8 @@ chưa đóng được, script in lệnh cần chạy thủ công, và dòng `Exp
 
 ## Chuyển Nextcloud sang máy chủ khác
 
-Quy trình dùng `nextcloud.export` / `nextcloud.import` của Snap. Áp dụng cho cả
-local primary và S3 Primary, nhưng khác nhau ở phần data:
-
-| Loại lưu trữ | Export | Ghi chú |
-|---|---|---|
-| Local primary | `sudo nextcloud.export -abcd` | Phải gồm `-d`, nếu không mất file người dùng |
-| S3 Primary | `sudo nextcloud.export -abc` | Object nằm trên S3, không nằm trong export |
+Quy trình dùng `nextcloud.export` / `nextcloud.import` của Snap với tùy chọn mặc
+định. Với S3 Primary, object nằm trên S3 nên không nằm trong bản export.
 
 ### 1. Chuẩn bị
 
@@ -754,11 +744,7 @@ local primary và S3 Primary, nhưng khác nhau ở phần data:
 ### 2. Trên máy cũ: export
 
 ```bash
-# S3 Primary
-sudo nextcloud.export -abc
-
-# Local primary (kèm toàn bộ file người dùng)
-sudo nextcloud.export -abcd
+sudo nextcloud.export
 ```
 
 Lấy thư mục vừa tạo:
@@ -804,13 +790,7 @@ sudo chmod 750 /var/snap/nextcloud/common/restore
 sudo ls -la /var/snap/nextcloud/common/restore   # phải có database.sql, config.php
 ```
 
-Import (bản `-abc`):
-
-```bash
-sudo nextcloud.import -abc /var/snap/nextcloud/common/restore
-```
-
-Bản `-abcd`:
+Import:
 
 ```bash
 sudo nextcloud.import /var/snap/nextcloud/common/restore

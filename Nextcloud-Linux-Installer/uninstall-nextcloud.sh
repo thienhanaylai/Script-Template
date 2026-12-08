@@ -40,7 +40,6 @@ ASSUME_YES="${NEXTCLOUD_UNINSTALL_YES:-0}"
 DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
 # Export database/config trước khi gỡ, bật mặc định để không mất metadata.
 EXPORT_ENABLED="${NEXTCLOUD_UNINSTALL_EXPORT:-1}"
-EXPORT_INCLUDE_DATA="${NEXTCLOUD_UNINSTALL_EXPORT_DATA:-0}"
 EXPORT_DEST="${NEXTCLOUD_UNINSTALL_EXPORT_DIR:-}"
 EXPORT_NOTE=""
 EXPORT_PATH=""
@@ -120,7 +119,6 @@ Mặc định:
 Tùy chọn:
   --keep-data      Chỉ gỡ snap, giữ dữ liệu và file thông tin đăng nhập
   --no-export      Không export database/config trước khi gỡ
-  --export-data    Export kèm data local (có thể rất lớn; S3 object không nằm trong export)
   --export-dir DIR Thư mục nhận bản export, phải ngoài /var/snap/nextcloud
                    (mặc định: ~/nextcloud-backup-<timestamp>)
   --yes, -y        Không hỏi xác nhận
@@ -130,7 +128,6 @@ Tùy chọn:
 Biến môi trường tương đương:
   NEXTCLOUD_UNINSTALL_KEEP_DATA=0|1
   NEXTCLOUD_UNINSTALL_EXPORT=0|1
-  NEXTCLOUD_UNINSTALL_EXPORT_DATA=0|1
   NEXTCLOUD_UNINSTALL_EXPORT_DIR=<thư mục>
   NEXTCLOUD_UNINSTALL_YES=0|1
   NEXTCLOUD_UNINSTALL_DRY_RUN=0|1
@@ -147,11 +144,6 @@ parse_args() {
         ;;
       --no-export)
         EXPORT_ENABLED=0
-        shift
-        ;;
-      --export-data)
-        EXPORT_ENABLED=1
-        EXPORT_INCLUDE_DATA=1
         shift
         ;;
       --export-dir)
@@ -188,8 +180,6 @@ parse_args() {
     die "NEXTCLOUD_UNINSTALL_DRY_RUN chỉ nhận 0 hoặc 1."
   [[ "$EXPORT_ENABLED" =~ ^[01]$ ]] ||
     die "NEXTCLOUD_UNINSTALL_EXPORT chỉ nhận 0 hoặc 1."
-  [[ "$EXPORT_INCLUDE_DATA" =~ ^[01]$ ]] ||
-    die "NEXTCLOUD_UNINSTALL_EXPORT_DATA chỉ nhận 0 hoặc 1."
 }
 
 # ===== 4. Thông tin hệ thống và quyền =====
@@ -340,7 +330,7 @@ validate_export_dest() {
 # Export database + config trước khi gỡ để có thể khôi phục trên VM khác.
 # Mặc định bật; tắt bằng --no-export.
 export_before_uninstall() {
-  local args=(-abc) newest base dest
+  local newest base dest
 
   if ((EXPORT_ENABLED == 0)); then
     EXPORT_NOTE="đã tắt bằng --no-export"
@@ -358,19 +348,15 @@ export_before_uninstall() {
     return 0
   fi
 
-  if ((EXPORT_INCLUDE_DATA)); then
-    args=(-abcd)
-  fi
-
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    EXPORT_NOTE="sẽ export nextcloud.export ${args[*]}"
-    log "INFO" "[dry-run] Sẽ chạy: nextcloud.export ${args[*]}"
+    EXPORT_NOTE="sẽ export nextcloud.export"
+    log "INFO" "[dry-run] Sẽ chạy: nextcloud.export"
     log "INFO" "[dry-run] Sẽ copy bản export ra ngoài /var/snap/nextcloud."
     return 0
   fi
 
-  log "INFO" "Đang export database + config: nextcloud.export ${args[*]}..."
-  if ! as_root nextcloud.export "${args[@]}"; then
+  log "INFO" "Đang export database + config: nextcloud.export..."
+  if ! as_root nextcloud.export; then
     die "Export thất bại; chưa gỡ gì. Dùng --no-export nếu muốn bỏ qua export."
   fi
 
@@ -402,9 +388,6 @@ export_before_uninstall() {
   EXPORT_PATH="$dest"
   EXPORT_NOTE="đã export vào $dest"
   log "INFO" "Đã export database/config: $dest"
-  if ((EXPORT_INCLUDE_DATA == 0)); then
-    log "INFO" "Bản export không gồm data local; object trên S3 không nằm trong export."
-  fi
 }
 
 # ===== 5. Xác nhận và kế hoạch =====
