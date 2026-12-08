@@ -792,6 +792,14 @@ Bản export được copy ra ngoài `/var/snap/nextcloud` để không bị pur
 └── apps/
 ```
 
+Có thể chọn chỗ khác bằng `--export-dir`, miễn là **ngoài**
+`/var/snap/nextcloud`. Script từ chối nếu thư mục đích nằm trong Snap:
+
+```bash
+--export-dir /mnt/backup/nextcloud
+--export-dir /root/nc-backup
+```
+
 Mặc định export dùng `-abc` (app + database + config), không gồm data local.
 Với **S3 Primary**, object trên S3 không nằm trong export; bucket vẫn giữ nguyên
 và có thể dùng lại bằng `nextcloud.import` (xem

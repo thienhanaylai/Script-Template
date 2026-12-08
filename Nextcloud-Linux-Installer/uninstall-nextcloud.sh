@@ -121,7 +121,8 @@ Tùy chọn:
   --keep-data      Chỉ gỡ snap, giữ dữ liệu và file thông tin đăng nhập
   --no-export      Không export database/config trước khi gỡ
   --export-data    Export kèm data local (có thể rất lớn; S3 object không nằm trong export)
-  --export-dir DIR Thư mục nhận bản export (mặc định: ~/nextcloud-backup-<timestamp>)
+  --export-dir DIR Thư mục nhận bản export, phải ngoài /var/snap/nextcloud
+                   (mặc định: ~/nextcloud-backup-<timestamp>)
   --yes, -y        Không hỏi xác nhận
   --dry-run        Chỉ hiện kế hoạch, không thay đổi hệ thống
   -h, --help       Hiện trợ giúp
@@ -327,6 +328,15 @@ nextcloud_is_installed() {
   grep -q 'installed: true' <<<"$out"
 }
 
+# Từ chối đích export nằm trong /var/snap/nextcloud vì purge sẽ xoá.
+validate_export_dest() {
+  case "$1" in
+    /var/snap/nextcloud | /var/snap/nextcloud/*)
+      die "Thư mục export phải nằm ngoài /var/snap/nextcloud (purge sẽ xoá). Chọn --export-dir khác, ví dụ /root hoặc /mnt/backup."
+      ;;
+  esac
+}
+
 # Export database + config trước khi gỡ để có thể khôi phục trên VM khác.
 # Mặc định bật; tắt bằng --no-export.
 export_before_uninstall() {
@@ -336,6 +346,10 @@ export_before_uninstall() {
     EXPORT_NOTE="đã tắt bằng --no-export"
     log "INFO" "Bỏ qua export database/config."
     return 0
+  fi
+
+  if [[ -n "$EXPORT_DEST" ]]; then
+    validate_export_dest "$EXPORT_DEST"
   fi
 
   if ! snap_installed || ! nextcloud_is_installed; then
@@ -370,6 +384,7 @@ export_before_uninstall() {
 
   base="$(basename "$newest")"
   dest="${EXPORT_DEST:-$HOME/nextcloud-backup-$base}"
+  validate_export_dest "$dest"
 
   as_root mkdir -p "$(dirname "$dest")" ||
     die "Không tạo được thư mục đích cho bản export: $(dirname "$dest")."
