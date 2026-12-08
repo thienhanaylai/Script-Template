@@ -18,6 +18,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [Non-Amazon hosted S3](#non-amazon-s3)
   - [Cách 2 — cài hoàn toàn tự động](#cai-s3-primary-cach-2)
   - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
+- [Sơ đồ quy trình cài đặt](#so-do-quy-trinh)
 - [Script `install-nextcloud.sh` làm gì](#script-external)
 - [Kết quả của `install-nextcloud.sh`](#ket-qua-external)
 
@@ -434,6 +435,35 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 
 Nếu `config.php` vẫn còn `CHANGE_ME`, script dừng ở trạng thái chờ cấu hình và
 không tạo admin.
+
+<a id="so-do-quy-trinh"></a>
+
+## Sơ đồ quy trình cài đặt
+
+```mermaid
+flowchart TD
+    A["Chạy installer"] --> B["Kiểm tra môi trường<br/>Ubuntu, kiến trúc, RAM, dung lượng, cổng"]
+    B --> C["Cài snapd nếu thiếu"]
+    C --> D["Cài Nextcloud Snap"]
+    D --> E["Cấu hình cổng HTTP<br/>ngẫu nhiên hoặc cố định"]
+    E --> F["Mở cổng HTTP trên UFW"]
+    F --> G{"Chọn loại lưu trữ"}
+
+    G -->|S3 External<br/>install-nextcloud.sh| H["Tạo admin, trusted_domains,<br/>overwrite.cli.url"]
+    H --> I["Bật files_external"]
+    I --> J{"Có biến NEXTCLOUD_S3_*?"}
+    J -->|Có| K["Tạo mount S3 External"]
+    J -->|Không| L["Kiểm tra Nextcloud"]
+    K --> L
+
+    G -->|S3 Primary<br/>install-nextcloud-s3.sh| M["Ghi objectstore S3<br/>vào config.php"]
+    M --> N["Kiểm tra kết nối và quyền ghi S3"]
+    N --> O["Tạo admin, trusted_domains,<br/>overwrite.cli.url"]
+    O --> P["Kiểm tra Nextcloud"]
+
+    L --> Q["In tổng kết, credentials, log"]
+    P --> Q
+```
 
 <a id="script-external"></a>
 

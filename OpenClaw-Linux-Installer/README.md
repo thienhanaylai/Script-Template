@@ -14,6 +14,7 @@ sau bước cài CLI.
 
 ## Cài đặt
 
+- [Sơ đồ quy trình cài đặt](#so-do-quy-trinh)
 - [Hệ điều hành](#he-dieu-hanh)
 - [Chạy một lệnh](#chay-mot-lenh)
 - [Nguồn cài đặt](#nguon-cai-dat)
@@ -27,6 +28,29 @@ sau bước cài CLI.
 ## Gỡ cài đặt
 
 - [Gỡ cài đặt](#go-cai-dat)
+
+<a id="so-do-quy-trinh"></a>
+
+## Sơ đồ quy trình cài đặt
+
+```mermaid
+flowchart TD
+    A["Chạy install-openclaw.sh"] --> B["Preflight<br/>HOME, quyền ghi, dung lượng, RAM"]
+    B --> C{"Đủ điều kiện?"}
+    C -->|Không| X["Dừng và in gợi ý khắc phục"]
+    C -->|Có| D["Kiểm tra kiến trúc<br/>x86_64 / ARM64"]
+    D --> E["Bootstrap curl nếu thiếu"]
+    E --> F["Kiểm tra Node.js<br/>24.22.1+ hoặc 26.12.1+"]
+    F -->|Chưa đạt| G["Nâng Node LTS<br/>NVM hoặc package manager"]
+    F -->|Đạt| H["Tải installer chính thức"]
+    G --> H
+    H --> I["Ghi SHA-256 vào log"]
+    I --> J["Chạy installer<br/>--no-prompt --no-onboard"]
+    J --> K["Cấu hình Gateway Control UI"]
+    K --> L["Cài và khởi động Gateway service"]
+    L --> M["Lưu credentials quyền 600"]
+    M --> N["In tổng kết và đường dẫn log"]
+```
 
 <a id="he-dieu-hanh"></a>
 
