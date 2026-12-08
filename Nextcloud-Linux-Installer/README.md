@@ -317,8 +317,8 @@ Không chạy installer, không mở trang setup, không tạo admin mới.
 sudo snap set nextcloud ports.http=24081
 sudo snap restart nextcloud.apache
 sudo ufw allow 24081/tcp
-sudo nextcloud.occ config:system:set trusted_domains 2 --value=IP-moi
-sudo nextcloud.occ config:system:set overwrite.cli.url --value=http://IP-moi:24081
+sudo nextcloud.occ config:system:set trusted_domains 2 --value=203.0.113.10   # thay bằng IP/domain mới
+sudo nextcloud.occ config:system:set overwrite.cli.url --value=http://203.0.113.10:24081
 ```
 
 Kiểm tra:
