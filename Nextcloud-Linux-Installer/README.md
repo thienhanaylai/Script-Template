@@ -637,8 +637,12 @@ Có thể chọn chỗ khác bằng `--export-dir`, miễn là **ngoài**
 ```
 
 Mặc định script chạy `nextcloud.export` (app + database + config + data local),
-rồi copy bản export ra ngoài. Với **S3 Primary**, object trên S3 không nằm trong
-export; bucket vẫn giữ nguyên và có thể dùng lại bằng `nextcloud.import` (xem
+rồi copy bản export ra ngoài. Bước này có thể lâu nếu data local lớn; log được
+ghi đồng thời. Nếu export bị gián đoạn (Ctrl+C), script dừng trước khi gỡ và
+in cảnh báo kiểm tra maintenance mode.
+
+Với **S3 Primary**, object trên S3 không nằm trong export; bucket vẫn giữ
+nguyên và có thể dùng lại bằng `nextcloud.import` (xem
 [Đã có bucket Primary cũ thì sao?](#s3-primary-cu)).
 
 Script tự đọc cổng HTTP từ Snap (`snap get nextcloud ports.http`) **trước khi

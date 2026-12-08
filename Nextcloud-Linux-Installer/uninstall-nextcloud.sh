@@ -12,26 +12,53 @@ set -Eeuo pipefail
 
 # ===== 1. Cấu hình mặc định =====
 SCRIPT_NAME="$(basename "$0")"
-# Lấy epoch theo mili-giây để các bước nhanh không còn hiển thị 0s.
+# Lấy epoch theo mili-giây; tự chuẩn hoá nếu `date` trả giây hoặc nano-giây.
 now_ms() {
-  local value
+  local value frac
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    value="${EPOCHREALTIME%[.,]*}"
+    frac="${EPOCHREALTIME#*[.,]}"
+    [[ "$frac" == "$EPOCHREALTIME" ]] && frac=""
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+      frac="${frac}000000"
+      printf '%s' "$(( 10#$value * 1000 + 10#${frac:0:3} ))"
+      return
+    fi
+  fi
   value="$(date +%s%3N 2>/dev/null || true)"
-  if [[ "$value" =~ ^[0-9]+$ ]]; then
-    printf '%s' "$value"
-  else
+  if [[ ! "$value" =~ ^[0-9]+$ ]]; then
     printf '%s000' "$(date +%s)"
+  elif ((${#value} > 13)); then
+    printf '%s' "${value:0:13}"
+  elif ((${#value} < 13)); then
+    printf '%s%0*d' "$value" "$((13 - ${#value}))" 0
+  else
+    printf '%s' "$value"
   fi
 }
 
-# Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
+# Hiển thị thời lượng dễ đọc: ms, x.xs, Xm YYs, hoặc Xh Ym Zs.
 format_duration() {
-  local ms="$1" tenths
+  local ms="$1" total_s tenths h m s
+  ((ms < 0)) && ms=0
   if ((ms < 1000)); then
     printf '%sms' "$ms"
     return
   fi
   tenths=$(( (ms + 50) / 100 ))
-  printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+  if ((tenths < 600)); then
+    printf '%d.%ds' "$((tenths / 10))" "$((tenths % 10))"
+    return
+  fi
+  total_s=$(( (ms + 500) / 1000 ))
+  h=$(( total_s / 3600 ))
+  m=$(( (total_s % 3600) / 60 ))
+  s=$(( total_s % 60 ))
+  if ((h > 0)); then
+    printf '%dh %dm %ds' "$h" "$m" "$s"
+  else
+    printf '%dm %ds' "$m" "$s"
+  fi
 }
 
 STARTED_AT="$(now_ms)"
@@ -43,6 +70,7 @@ EXPORT_ENABLED="${NEXTCLOUD_UNINSTALL_EXPORT:-1}"
 EXPORT_DEST="${NEXTCLOUD_UNINSTALL_EXPORT_DIR:-}"
 EXPORT_NOTE=""
 EXPORT_PATH=""
+EXPORT_IN_PROGRESS=0
 HTTP_PORT_OVERRIDE="${NEXTCLOUD_UNINSTALL_HTTP_PORT:-}"
 # Cổng HTTP phát hiện từ Snap và kết quả xử lý firewall để in trong tổng kết.
 NC_HTTP_PORT=""
@@ -196,9 +224,10 @@ os_name() {
   fi
 }
 
-# Snap Nextcloud còn được cài hay không.
+# Snap Nextcloud còn được cài hay không (timeout để không treo nếu snapd bận).
 snap_installed() {
-  command -v snap >/dev/null 2>&1 && snap list nextcloud >/dev/null 2>&1
+  command -v snap >/dev/null 2>&1 &&
+    timeout 30 snap list nextcloud >/dev/null 2>&1
 }
 
 # Chạy lệnh với quyền root: trực tiếp nếu là root, ngược lại dùng sudo.
@@ -313,8 +342,11 @@ verify_firewall() {
 
 # Kiểm tra Nextcloud đã được cấu hình (installed: true) hay chưa.
 nextcloud_is_installed() {
-  local out
-  out="$(as_root nextcloud.occ status 2>/dev/null || true)"
+  local out rc=0
+  out="$(as_root timeout 60 nextcloud.occ status 2>&1)" || rc=$?
+  if ((rc == 124)); then
+    die "nextcloud.occ status không phản hồi sau 60 giây (MySQL/Redis có thể đang treo). Kiểm tra: sudo snap services nextcloud; sudo snap logs nextcloud -n 50"
+  fi
   grep -q 'installed: true' <<<"$out"
 }
 
@@ -342,6 +374,7 @@ export_before_uninstall() {
     validate_export_dest "$EXPORT_DEST"
   fi
 
+  log "INFO" "Đang kiểm tra trạng thái Nextcloud trước khi export..."
   if ! snap_installed || ! nextcloud_is_installed; then
     EXPORT_NOTE="chưa cài/cấu hình; bỏ qua"
     log "INFO" "Nextcloud chưa cài hoặc chưa cấu hình; bỏ qua export."
@@ -356,9 +389,13 @@ export_before_uninstall() {
   fi
 
   log "INFO" "Đang export database + config: nextcloud.export..."
+  log "INFO" "Bước này có thể lâu nếu data local lớn; log vẫn ghi song song."
+  EXPORT_IN_PROGRESS=1
   if ! as_root nextcloud.export; then
+    EXPORT_IN_PROGRESS=0
     die "Export thất bại; chưa gỡ gì. Dùng --no-export nếu muốn bỏ qua export."
   fi
+  EXPORT_IN_PROGRESS=0
 
   newest="$(as_root find /var/snap/nextcloud/common/backups \
     -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null |
@@ -556,6 +593,7 @@ cannot remove.*in use|is in use|busy=>Nextcloud đang chạy; thử sudo snap st
 Permission denied|not root|requires root=>Cần chạy bằng root hoặc user có sudo.
 snapd.*(not running|inactive)|Failed to connect to bus=>Khởi động lại snapd: sudo systemctl enable --now snapd.socket.
 No space left on device|ENOSPC=>Giải phóng dung lượng trên /var rồi chạy lại.
+không phản hồi sau 60 giây|timed out|timeout=>Nextcloud/MySQL có thể đang treo; xem sudo snap services nextcloud và sudo snap logs nextcloud -n 50.
 HINTS
   ((found)) || printf 'Gợi ý      : Xem 100 dòng log cuối để xác định nguyên nhân.\n'
 }
@@ -640,6 +678,11 @@ on_exit() {
   local code=$?
   set +e
   trap - ERR EXIT
+  if ((code != 0)) && ((EXPORT_IN_PROGRESS)) && snap_installed; then
+    log "WARN" "Export bị gián đoạn. Kiểm tra maintenance mode: sudo nextcloud.occ maintenance:mode"
+    log "WARN" "Nếu đang bật, tắt bằng: sudo nextcloud.occ maintenance:mode --off"
+    log "WARN" "Bản export dở có thể còn trong /var/snap/nextcloud/common/backups."
+  fi
   print_summary "$code"
   exit "$code"
 }
@@ -656,6 +699,7 @@ main() {
   init_logging
   trap 'on_error "$?" "$LINENO" "$BASH_COMMAND"' ERR
   trap on_exit EXIT
+  trap 'log "WARN" "Đã nhận tín hiệu hủy."; exit 130' INT TERM
 
   log "INFO" "Gỡ Nextcloud Snap trên $(os_name) ($(uname -m))"
   log "INFO" "Log: $LOG_FILE"
