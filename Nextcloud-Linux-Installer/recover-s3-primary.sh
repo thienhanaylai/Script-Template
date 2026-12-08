@@ -168,7 +168,7 @@ for item in data.get("Contents") or []:
 object_info() {
   local key="$1"
   aws "${AWS_ARGS[@]}" s3api head-object \
-    --bucket "$BUCKET" --key "$key" --output json 2>/dev/null |
+    --bucket "$BUCKET" --key "$key" --output json 2>>"$TMP_DIR/object-errors.log" |
     python3 -c '
 import json, sys
 try:
@@ -187,7 +187,7 @@ fields = [
     meta.get("original-storage") or meta.get("original_storage") or "",
 ]
 print("\t".join(clean(value) for value in fields))
-' 2>/dev/null || printf '\t\t\t\t\n'
+' 2>>"$TMP_DIR/object-errors.log" || printf '\t\t\t\t\n'
 }
 
 ext_for_type() {
@@ -304,8 +304,11 @@ main() {
   aws_args
 
   local keys_file="$TMP_DIR/keys.txt"
+  local list_errors="$TMP_DIR/list-errors.log"
   log "Liệt kê object trong bucket: $BUCKET"
-  list_keys >"$keys_file" || die "Không liệt kê được bucket. Kiểm tra bucket/quyền/endpoint."
+  if ! list_keys >"$keys_file" 2>"$list_errors"; then
+    die "Không liệt kê được bucket: $(head -n 3 "$list_errors" | tr '\n' ' ' | cut -c1-500)"
+  fi
   TOTAL="$(wc -l <"$keys_file" | tr -d ' ')"
   [[ "$TOTAL" -gt 0 ]] || die "Bucket không có object nào."
 
@@ -342,6 +345,11 @@ main() {
       SKIPPED=$((SKIPPED + 1))
     fi
   done <"$keys_file"
+
+  if [[ -s "$TMP_DIR/object-errors.log" ]]; then
+    log "WARN" "Một số object không đọc được metadata ($(grep -c . "$TMP_DIR/object-errors.log") dòng lỗi)."
+    tail -n 3 "$TMP_DIR/object-errors.log" | sed 's/^/  /'
+  fi
 
   printf '\n=== KẾT QUẢ ===\n'
   printf 'Bucket      : %s\n' "$BUCKET"

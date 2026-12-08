@@ -344,7 +344,7 @@ run_step() {
     elapsed=$(( $(now_ms) - started_at ))
     if [[ -z "$LAST_ERROR_COMMAND" ]]; then
       LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
-      LAST_ERROR_COMMAND="Bước thất bại: ${name}"
+      LAST_ERROR_COMMAND="Bước thất bại: ${name} (exit=${exit_code})"
     fi
     log "ERROR" "Thất bại: ${name} ($(format_duration "$elapsed"), exit=${exit_code})"
     return "$exit_code"
@@ -393,6 +393,10 @@ print_summary() {
     [[ -n "$LAST_ERROR_COMMAND" ]] &&
       printf 'Lệnh lỗi   : %s\n' "$LAST_ERROR_COMMAND"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
+    if [[ -r "$LOG_FILE" ]]; then
+      printf 'Log cuối   :\n'
+      tail -n 20 "$LOG_FILE" | sed 's/^/  /'
+    fi
   fi
 
   printf '%s\n' '===================================================='

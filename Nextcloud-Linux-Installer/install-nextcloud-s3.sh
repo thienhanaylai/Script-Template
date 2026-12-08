@@ -1339,7 +1339,9 @@ prepare_primary_storage() {
   ensure_config_file
   wait_for_occ
 
-  out="$(as_root nextcloud.occ status 2>/dev/null || true)"
+  if ! out="$(as_root nextcloud.occ status 2>&1)"; then
+    die "Không đọc được trạng thái Nextcloud: $out"
+  fi
   if grep -q 'installed: true' <<<"$out"; then
     die "Nextcloud đã được cài. Không thể chuyển sang primary S3; hãy gỡ và cài lại từ đầu."
   fi
@@ -1410,14 +1412,20 @@ prepare_primary_storage() {
 # ===== 7. Tạo admin, kiểm tra và báo cáo =====
 # Thêm domain vào trusted_domains nếu chưa có.
 add_trusted_domain() {
-  local value="$1" list count
-  list="$(as_root nextcloud.occ config:system:get trusted_domains 2>/dev/null || true)"
+  local value="$1" list count out
+  if ! list="$(as_root nextcloud.occ config:system:get trusted_domains 2>&1)"; then
+    case "$list" in
+      *"does not exist"* | *"not found"* | "") list="" ;;
+      *) log "WARN" "Không đọc được trusted_domains: $list"; list="" ;;
+    esac
+  fi
   if grep -qxF -- "$value" <<<"$list"; then
     return 0
   fi
   count="$(grep -c . <<<"$list" || true)"
-  as_root nextcloud.occ config:system:set trusted_domains "$count" --value="$value" ||
-    die "Không thêm được trusted domain: $value."
+  if ! out="$(as_root nextcloud.occ config:system:set trusted_domains "$count" --value="$value" 2>&1)"; then
+    die "Không thêm được trusted domain: $value. Lỗi: ${out:-không có output}"
+  fi
 }
 
 # Ghi thông tin đăng nhập vào file riêng của user (quyền 600).
@@ -1743,7 +1751,7 @@ run_step() {
     elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
     log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
-    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
     return "$code"
   fi
 }
@@ -1854,6 +1862,10 @@ print_summary() {
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
+    if [[ -r "$LOG_FILE" ]]; then
+      printf 'Log cuối   :\n'
+      tail -n 20 "$LOG_FILE" | sed 's/^/  /'
+    fi
   fi
   printf '%s\n' '======================================================'
 }

@@ -73,6 +73,7 @@ EXPORT_DEST="${NEXTCLOUD_UNINSTALL_EXPORT_DIR:-}"
 EXPORT_NOTE=""
 EXPORT_PATH=""
 EXPORT_IN_PROGRESS=0
+NC_STATUS_OUT=""
 HTTP_PORT_OVERRIDE="${NEXTCLOUD_UNINSTALL_HTTP_PORT:-}"
 # Cổng HTTP phát hiện từ Snap và kết quả xử lý firewall để in trong tổng kết.
 NC_HTTP_PORT=""
@@ -350,11 +351,16 @@ verify_firewall() {
 }
 
 # Kiểm tra Nextcloud đã được cấu hình (installed: true) hay chưa.
+# Trả 0 nếu đã cài, 1 nếu chưa cài, 2 nếu không đọc được trạng thái.
 nextcloud_is_installed() {
   local out rc=0
   out="$(as_root timeout 60 nextcloud.occ status 2>&1)" || rc=$?
+  NC_STATUS_OUT="$out"
   if ((rc == 124)); then
     die "nextcloud.occ status không phản hồi sau 60 giây (MySQL/Redis có thể đang treo). Kiểm tra: sudo snap services nextcloud; sudo snap logs nextcloud -n 50"
+  fi
+  if ((rc != 0)); then
+    return 2
   fi
   grep -q 'installed: true' <<<"$out"
 }
@@ -384,7 +390,16 @@ export_before_uninstall() {
   fi
 
   log "INFO" "Đang kiểm tra trạng thái Nextcloud trước khi export..."
-  if ! snap_installed || ! nextcloud_is_installed; then
+  local status_rc=0
+  if ! snap_installed; then
+    status_rc=1
+  else
+    nextcloud_is_installed || status_rc=$?
+  fi
+  if ((status_rc == 2)); then
+    die "Không đọc được trạng thái Nextcloud: ${NC_STATUS_OUT:-không có output}. Kiểm tra MySQL/Redis hoặc dùng --no-export nếu chấp nhận bỏ qua export."
+  fi
+  if ((status_rc != 0)); then
     EXPORT_NOTE="chưa cài/cấu hình; bỏ qua"
     log "INFO" "Nextcloud chưa cài hoặc chưa cấu hình; bỏ qua export."
     return 0
@@ -626,7 +641,7 @@ run_step() {
     elapsed=$(( $(now_ms) - start ))
     STEP_TIMES+=("$name|$elapsed")
     log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
-    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
     return "$code"
   fi
 }
@@ -721,6 +736,10 @@ print_summary() {
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
+    if [[ -r "$LOG_FILE" ]]; then
+      printf 'Log cuối   :\n'
+      tail -n 20 "$LOG_FILE" | sed 's/^/  /'
+    fi
   fi
   printf '%s\n' '===================================================='
 }

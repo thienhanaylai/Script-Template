@@ -530,7 +530,7 @@ run_step() {
     code=$?
     elapsed=$(( $(now_ms) - start ))
     log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
-    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name"
+    [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
     return "$code"
   fi
 }
@@ -620,6 +620,10 @@ print_summary() {
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
     print_failure_diagnosis
+    if [[ -r "$LOG_FILE" ]]; then
+      printf 'Log cuối   :\n'
+      tail -n 20 "$LOG_FILE" | sed 's/^/  /'
+    fi
   fi
   printf '%s\n' '======================================================='
 }
