@@ -3,6 +3,34 @@
 Script cài **Nextcloud** theo cách đơn giản nhất trên Ubuntu bằng Snap chính
 thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên dưới.
 
+## Mục lục
+
+- [Cài nhanh (lệnh gọn)](#cai-nhanh)
+- [Chọn đúng loại S3](#chon-loai-s3)
+- [Yêu cầu](#yeu-cau)
+- [Cổng HTTP (tùy chọn hoặc ngẫu nhiên)](#cong-http)
+- [Cài mặc định — S3 External Storage tùy chọn](#cai-mac-dinh)
+- [Cài với S3 làm Primary Storage](#cai-s3-primary)
+  - [Cách 1 — nhập cấu hình khi cài](#cai-s3-primary-cach-1)
+  - [Đối chiếu S3 Browser](#doi-chieu-s3-browser)
+  - [Non-Amazon hosted S3](#non-amazon-s3)
+  - [Cách 2 — cài hoàn toàn tự động](#cai-s3-primary-cach-2)
+  - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
+- [Script `install-nextcloud.sh` làm gì](#script-external)
+- [Kết quả của `install-nextcloud.sh`](#ket-qua-external)
+- [Cấu hình sau](#cau-hinh-sau)
+  - [Bật HTTPS](#bat-https)
+  - [Thêm domain](#them-domain)
+  - [Kết nối S3 External Storage](#ket-noi-s3-external)
+  - [S3 Primary Storage khác gì?](#s3-primary-khac-gi)
+  - [Cấu hình khác](#cau-hinh-khac)
+  - [Gỡ cài đặt](#go-cai-dat)
+- [Tùy chọn qua biến môi trường](#bien-moi-truong)
+- [Lưu ý](#luu-y)
+- [Log](#log)
+
+<a id="chon-loai-s3"></a>
+
 ## Chọn đúng loại S3
 
 | File cài | Loại lưu trữ | Dữ liệu chính | Cách Nextcloud dùng S3 |
@@ -13,6 +41,47 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 > `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
 > hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả file của
 > Joomla, WordPress, backup hoặc instance Nextcloud khác.
+
+<a id="cai-nhanh"></a>
+
+## Cài nhanh (lệnh gọn)
+
+Đặt biến `NC` một lần, sau đó lệnh cài chỉ còn một dòng ngắn:
+
+```bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+
+# Local primary + S3 External (tùy chọn)
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
+
+# S3 Primary Storage (bucket mới, hoàn toàn trống)
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
+```
+
+Nếu hay dùng lại, thêm hàm sau vào `~/.bashrc` để gõ `nc` hoặc `nc s3`:
+
+```bash
+nc() {
+  local repo=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+  case "${1:-}" in
+    s3) curl -fsSL --proto '=https' --tlsv1.2 "$repo/install-nextcloud-s3.sh" | bash ;;
+    '') curl -fsSL --proto '=https' --tlsv1.2 "$repo/install-nextcloud.sh" | bash ;;
+    *) printf 'Dùng: nc        # S3 External\n     nc s3     # S3 Primary\n' >&2; return 2 ;;
+  esac
+}
+```
+
+Sau đó chỉ cần:
+
+```bash
+nc        # cài local primary + S3 External
+nc s3     # cài S3 Primary Storage
+```
+
+> Cần một trong hai: chạy bằng `root`, hoặc user có `sudo` (script tự gọi
+> `sudo` khi cần).
+
+<a id="yeu-cau"></a>
 
 ## Yêu cầu
 
@@ -64,6 +133,8 @@ Nguồn đối chiếu:
 - [Nextcloud Snap README](https://github.com/nextcloud-snap/nextcloud-snap)
 - [Nextcloud Snap trên Snap Store](https://snapcraft.io/nextcloud)
 - [Nextcloud Snap port configuration](https://github.com/nextcloud-snap/nextcloud-snap/wiki/Port-configuration)
+
+<a id="cong-http"></a>
 
 ## Cổng HTTP (tùy chọn hoặc ngẫu nhiên)
 
@@ -124,11 +195,18 @@ sudo snap set nextcloud ports.http=8080
 sudo snap restart nextcloud.apache
 ```
 
+<a id="cai-mac-dinh"></a>
+
 ## Cài mặc định — S3 External Storage tùy chọn
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
 ```
+
+Hoặc dùng hàm `nc` ở mục [Cài nhanh](#cai-nhanh) để chỉ gõ `nc`.
+
+<a id="cai-s3-primary"></a>
 
 ## Cài với S3 làm Primary Storage
 
@@ -146,10 +224,13 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > hoặc nhận diện thành file Primary. Nếu bucket đã có dữ liệu, hãy tạo bucket
 > khác hoặc dùng `install-nextcloud.sh` với S3 External Storage.
 
+<a id="cai-s3-primary-cach-1"></a>
+
 ### Cách 1 — nhập cấu hình khi cài (mặc định)
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
 Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từng phần:
@@ -167,6 +248,8 @@ Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từ
 Với S3 compatible, API endpoint có thể nhập đầy đủ như
 `https://s3.example.com:9000`; script tự tách host, port và HTTPS. Nhập hostname
 gốc, không gồm tên bucket.
+
+<a id="doi-chieu-s3-browser"></a>
 
 ### Đối chiếu S3 Browser
 
@@ -207,6 +290,8 @@ HTTPS        : Y
 Path-style   : Y
 Signature    : v4 (hoặc v2 nếu S3 Browser/provider đang dùng v2)
 ```
+
+<a id="non-amazon-s3"></a>
 
 ### Non-Amazon hosted S3 (theo tài liệu Nextcloud)
 
@@ -260,11 +345,14 @@ Có thể đặt trước một phần biến để bỏ qua câu hỏi tương 
 export NEXTCLOUD_S3_BUCKET='my-bucket'
 export NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID'
 # script vẫn hỏi secret key và các phần còn lại
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
 > Cần chạy trong terminal thật. Nếu chạy qua CI/SSH không có TTY, dùng Cách 2
 > hoặc Cách 3.
+
+<a id="cai-s3-primary-cach-2"></a>
 
 ### Cách 2 — cài hoàn toàn tự động bằng biến môi trường
 
@@ -275,7 +363,8 @@ export NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY'
 export NEXTCLOUD_S3_REGION='ap-southeast-1'
 # export NEXTCLOUD_S3_SIGNATURE='v2'   # chỉ khi provider cần chữ ký v2
 
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
 Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
@@ -303,13 +392,16 @@ path-style; chọn `n` nếu provider của bạn không cần. Chọn chữ ký
 
 Script sẽ **từ chối** chạy nếu Nextcloud đã được cài, để tránh làm hỏng dữ liệu.
 
+<a id="cai-s3-primary-cach-3"></a>
+
 ### Cách 3 — cấu hình sau (không tương tác)
 
 Dùng khi không có terminal hoặc muốn tự sửa `config.php`:
 
 ```bash
 export NEXTCLOUD_S3_NONINTERACTIVE=1
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
 Script ghi `objectstore` mẫu với `CHANGE_ME_BUCKET`, `CHANGE_ME_ACCESS_KEY`,
@@ -331,11 +423,14 @@ Muốn tự chọn mật khẩu, export trước khi chạy lại:
 
 ```bash
 export NEXTCLOUD_ADMIN_PASS='MatKhauManh'
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-s3.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud-s3.sh" | bash
 ```
 
 Nếu `config.php` vẫn còn `CHANGE_ME`, script dừng ở trạng thái chờ cấu hình và
 không tạo admin.
+
+<a id="script-external"></a>
 
 ## Script `install-nextcloud.sh` làm gì (S3 External)
 
@@ -351,6 +446,8 @@ không tạo admin.
 10. Tạo mount **S3 external** nếu có đủ biến môi trường S3.
 11. Lưu thông tin đăng nhập vào `~/nextcloud-credentials.txt` (quyền `600`).
 12. Xác minh bằng `nextcloud.occ status` và `status.php`.
+
+<a id="ket-qua-external"></a>
 
 ## Kết quả của `install-nextcloud.sh` (S3 External)
 
@@ -373,7 +470,11 @@ Với `install-nextcloud-s3.sh`, phần tổng kết sẽ ghi rõ `S3 primary
 (objectstore)` và bucket S3; không có dòng `S3 external` vì script này không
 dùng `files_external`.
 
+<a id="cau-hinh-sau"></a>
+
 ## Cấu hình sau
+
+<a id="bat-https"></a>
 
 ### Bật HTTPS
 
@@ -392,12 +493,16 @@ Hoặc dùng chứng chỉ tự ký để thử:
 sudo nextcloud.enable-https self-signed
 ```
 
+<a id="them-domain"></a>
+
 ### Thêm domain
 
 ```bash
 sudo nextcloud.occ config:system:set trusted_domains 2 --value=cloud.example.com
 sudo nextcloud.occ config:system:set overwrite.cli.url --value=https://cloud.example.com
 ```
+
+<a id="ket-noi-s3-external"></a>
 
 ### Kết nối S3 External Storage
 
@@ -424,8 +529,8 @@ export NEXTCLOUD_S3_REGION='ap-southeast-1'
 # export NEXTCLOUD_S3_USE_SSL='true'
 # export NEXTCLOUD_S3_PATH_STYLE='true'
 
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
 ```
 
 | Biến | Mặc định | Ý nghĩa |
@@ -446,6 +551,8 @@ Lưu ý với S3 External:
 - Nếu không đặt biến S3, script vẫn bật app và bạn cấu hình trong giao diện sau.
 - Chạy lại script với biến S3 sẽ tạo mount nếu mount point chưa tồn tại; mount
   đã có sẽ được giữ nguyên.
+
+<a id="s3-primary-khac-gi"></a>
 
 ### S3 Primary Storage khác gì?
 
@@ -474,6 +581,8 @@ Vì vậy:
   External rồi copy qua Nextcloud), không phải bằng cách trỏ Primary vào bucket
   đó.
 
+<a id="cau-hinh-khac"></a>
+
 ### Cấu hình khác
 
 ```bash
@@ -491,12 +600,15 @@ Các phần như SMTP, app, Office, Talk, LDAP, tăng giới hạn upload… th�
 trong giao diện quản trị sau khi đăng nhập. Cảnh báo cấu hình nằm ở
 **Administration settings → Overview**.
 
+<a id="go-cai-dat"></a>
+
 ### Gỡ cài đặt
 
 Dùng script (khuyến nghị):
 
 ```bash
-curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/uninstall-nextcloud.sh" | bash
 ```
 
 Mặc định script sẽ gỡ snap, **xóa dữ liệu** và file thông tin đăng nhập; nhập
@@ -504,18 +616,15 @@ Mặc định script sẽ gỡ snap, **xóa dữ liệu** và file thông tin đ
 
 ```bash
 # Giữ dữ liệu và file thông tin đăng nhập, chỉ gỡ snap
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/uninstall-nextcloud.sh" |
   bash -s -- --keep-data
 
 # Không hỏi xác nhận
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/uninstall-nextcloud.sh" |
   bash -s -- --yes
 
 # Chỉ xem kế hoạch, không thay đổi hệ thống
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/uninstall-nextcloud.sh" |
   bash -s -- --dry-run
 ```
 
@@ -529,6 +638,8 @@ sudo snap remove nextcloud           # giữ dữ liệu
 > Nếu cần sao lưu trước khi xóa, chạy `sudo nextcloud.export` khi Nextcloud còn
 > hoạt động.
 
+<a id="bien-moi-truong"></a>
+
 ## Tùy chọn qua biến môi trường
 
 Không bắt buộc, chỉ dùng khi muốn đổi mặc định:
@@ -536,14 +647,16 @@ Không bắt buộc, chỉ dùng khi muốn đổi mặc định:
 ```bash
 export NEXTCLOUD_ADMIN_USER=admin
 export NEXTCLOUD_ADMIN_PASS='mat-khau-tu-chon'
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud.sh | bash
+NC=https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer
+curl -fsSL --proto '=https' --tlsv1.2 "$NC/install-nextcloud.sh" | bash
 ```
 
 > Với `curl | bash`, phải `export` biến trước khi chạy; đặt trước `curl` sẽ
 > không truyền được sang `bash`. Mật khẩu tự chọn phải có ít nhất 8 ký tự.
 
 Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
+
+<a id="luu-y"></a>
 
 ## Lưu ý
 
@@ -578,6 +691,8 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   bằng `when_required` để tương thích Ceph RGW/Long Vân.
 - Nextcloud Snap cần systemd; script từ chối chạy trong container/WSL không có
   systemd.
+
+<a id="log"></a>
 
 ## Log
 
