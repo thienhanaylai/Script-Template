@@ -846,7 +846,7 @@ prompt_s3_config() {
   printf '\n' >&4
   printf 'Cấu hình S3 Primary Storage\n' >&4
   printf 'Nhấn Enter để dùng giá trị trong ngoặc hoặc mặc định.\n' >&4
-  printf 'Bucket có thể dùng sẵn; đặt Object prefix riêng (ví dụ nextcloud/) để tách dữ liệu.\n' >&4
+  printf 'Bucket phải mới và hoàn toàn trống; file có sẵn trong bucket không dùng được cho Primary.\n' >&4
 
   # 1. Hỏi loại S3 trước.
   if [[ -n "${NEXTCLOUD_S3_HOSTNAME:-}" ]]; then
@@ -960,7 +960,7 @@ prompt_s3_config() {
     object_prefix="${NEXTCLOUD_S3_OBJECT_PREFIX}"
     printf 'Object prefix: %s (từ biến môi trường)\n' "$object_prefix" >&4
   else
-    ask_value "Object prefix (bucket có sẵn: ví dụ nextcloud/)" "urn:oid:"
+    ask_value "Object prefix (giữ mặc định cho bucket mới)" "urn:oid:"
     object_prefix="$PROMPT_VALUE"
   fi
   if [[ -z "$object_prefix" || "$object_prefix" == /* || "$object_prefix" == *".."* ||
@@ -1617,7 +1617,7 @@ PHP
     *PREFIX_NOT_EMPTY:*)
       prefix="${out#*PREFIX_NOT_EMPTY:}"
       prefix="${prefix%%$'\n'*}"
-      LAST_ERROR="Prefix '$prefix' đã có object trong bucket. Chọn object prefix khác (ví dụ nextcloud/) hoặc xóa dữ liệu dưới prefix đó."
+      LAST_ERROR="Prefix '$prefix' đã có object trong bucket. Primary Storage chỉ dùng bucket mới, hoàn toàn trống; hãy dùng bucket khác."
       log "ERROR" "$LAST_ERROR"
       return 1
       ;;

@@ -9,10 +9,10 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 |---|---|---|---|
 | `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
-| `migrate-s3-external-to-primary.sh` | **Chuyển đổi** | S3 Primary | Chuyển instance local + S3 External hiện có sang `objectstore` |
 
-> Không dùng `install-nextcloud-s3.sh` cho instance đã có dữ liệu. Primary
-> Storage phải được chọn ngay từ lúc cài mới.
+> `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
+> hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả file của
+> Joomla, WordPress, backup hoặc instance Nextcloud khác.
 
 ## Yêu cầu
 
@@ -139,9 +139,12 @@ lưu trên S3 thay vì ổ đĩa local. Đây là **Primary Storage**, không ph
 > Chỉ dùng cho instance **mới**. Không thêm primary storage vào instance đã có
 > dữ liệu vì sẽ làm file cũ không truy cập được.
 
-> Có thể dùng bucket có sẵn nếu đặt **Object prefix** riêng, ví dụ
-> `nextcloud/`. Dữ liệu Nextcloud sẽ nằm dưới prefix đó, không đụng Joomla,
-> WordPress hoặc backup. Bucket mới/trống thì giữ mặc định `urn:oid:`.
+> Bucket phải **mới và hoàn toàn trống**. Nextcloud Primary Storage yêu cầu
+> quyền sử dụng độc quyền bucket, lưu file bằng object key nội bộ dạng
+> `urn:oid:<fileid>` và giữ toàn bộ tên file/thư mục trong database. File có sẵn
+> trong bucket (tên thật như `Documents/a.pdf`) **không thể** được scan, import
+> hoặc nhận diện thành file Primary. Nếu bucket đã có dữ liệu, hãy tạo bucket
+> khác hoặc dùng `install-nextcloud.sh` với S3 External Storage.
 
 ### Cách 1 — nhập cấu hình khi cài (mặc định)
 
@@ -154,8 +157,7 @@ Khi chưa có đủ biến `NEXTCLOUD_S3_*`, script mở terminal và hỏi từ
 1. **Loại S3 trước**: Amazon S3 hoặc S3 compatible (MinIO/Ceph/R2/khác).
 2. Amazon: region. S3 compatible: API endpoint, region tùy chọn, HTTPS, port.
 3. Bucket S3.
-4. Object prefix: `urn:oid:` cho bucket mới/trống, hoặc prefix riêng như
-   `nextcloud/` khi dùng bucket có sẵn.
+4. Object prefix: giữ `urn:oid:` (bucket phải mới và trống).
 5. Access key.
 6. Secret key (hiển thị khi nhập trên terminal, không ghi vào log).
 7. Addressing model: path-style hoặc virtual-hosted, kèm ví dụ URL thật.
@@ -183,22 +185,22 @@ S3 Browser mặc định dùng **Path-style** và **Signature V4**. Tài khoản
 Browser vẫn có thể được chỉnh sang **Signature V2**; khi đó Nextcloud dùng
 `legacy_auth => true`. Cả v2 và v4 đều có thể đúng nếu provider hỗ trợ.
 
-Ví dụ với endpoint `https://s3-hn1-api.longvan.vn` và bucket `ngogiabao-test`:
+Ví dụ với endpoint `https://s3-hn1-api.longvan.vn` và bucket `nextcloud-primary`:
 
 ```text
 Path-style (Y):
-  https://s3-hn1-api.longvan.vn/ngogiabao-test/<object>
+  https://s3-hn1-api.longvan.vn/nextcloud-primary/<object>
 
 Virtual-hosted (N):
-  https://ngogiabao-test.s3-hn1-api.longvan.vn/<object>
+  https://nextcloud-primary.s3-hn1-api.longvan.vn/<object>
 ```
 
 Với Long Vân, chọn:
 
 ```text
 API endpoint : https://s3-hn1-api.longvan.vn
-Bucket       : ngogiabao-test   # bucket có sẵn
-Object prefix: nextcloud/       # tách dữ liệu Nextcloud khỏi Joomla/WordPress
+Bucket       : nextcloud-primary   # bucket mới, hoàn toàn trống
+Object prefix: urn:oid:            # giữ mặc định cho bucket mới
 Region       : HN (hoặc để trống)
 Port         : 443
 HTTPS        : Y
@@ -227,8 +229,8 @@ Ví dụ:
 'objectstore' => [
     'class' => '\\OC\\Files\\ObjectStore\\S3',
     'arguments' => [
-        'bucket' => 'ngogiabao-test',
-        'objectPrefix' => 'nextcloud/',
+        'bucket' => 'nextcloud-primary', // bucket mới, hoàn toàn trống
+        'objectPrefix' => 'urn:oid:',
         'hostname' => 's3-hn1-api.longvan.vn',
         'port' => 443,
         'use_ssl' => true,
@@ -290,7 +292,7 @@ Script tạo admin `admin` với mật khẩu ngẫu nhiên, lưu vào
 | `NEXTCLOUD_S3_USE_SSL` | `true` | Dùng HTTPS |
 | `NEXTCLOUD_S3_PATH_STYLE` | `false` | Bật cho MinIO/Ceph nếu cần |
 | `NEXTCLOUD_S3_AUTOCREATE` | `true` | Tự tạo bucket nếu chưa có |
-| `NEXTCLOUD_S3_OBJECT_PREFIX` | `urn:oid:` | Prefix object; dùng `nextcloud/` khi bucket có sẵn |
+| `NEXTCLOUD_S3_OBJECT_PREFIX` | `urn:oid:` | Prefix object; giữ mặc định vì bucket phải mới và trống |
 | `NEXTCLOUD_S3_SIGNATURE` | `v4` | Kiểu chữ ký S3: `v4` hoặc `v2` |
 | `NEXTCLOUD_S3_NONINTERACTIVE` | `0` | Đặt `1` để không hỏi tương tác |
 
@@ -461,60 +463,16 @@ Vì vậy:
 
 - **External**: dữ liệu Nextcloud chính vẫn ở local; S3 là thư mục ngoài,
   nhìn thấy trong `Files` theo mount point như `/S3`.
-- **Primary**: dữ liệu file chính nằm trên S3; bucket phải dành riêng cho
-  instance Nextcloud đó và không được dùng chung với instance khác.
-- Không chuyển một instance đang có dữ liệu sang Primary Storage bằng cách
-  sửa `config.php` thủ công. Dùng script migration bên dưới để có backup,
-  maintenance mode và chuyển cache/file theo đúng storage API.
-
-### Chuyển từ S3 External sang S3 Primary
-
-Dùng script riêng:
-
-```bash
-curl -fsSL --proto '=https' --tlsv1.2 \
-  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/migrate-s3-external-to-primary.sh |
-  bash -s -- --dry-run
-```
-
-Script này dành cho instance đã cài bằng `install-nextcloud.sh`, trong đó mount
-S3 được tạo global tại `/S3`. Nó thực hiện:
-
-1. Backup bằng `nextcloud.export` và sao lưu `config.php`.
-2. Bật maintenance mode.
-3. Chuyển các cây `files`, `files_versions`, `files_trashbin` và `uploads` từ
-   local primary sang S3 primary.
-4. Chép nội dung mount global `/S3` vào thư mục `/S3` của
-   `NEXTCLOUD_MIGRATION_OWNER_USER` (mặc định `admin`).
-5. Xóa cấu hình mount `files_external`, nhưng **không xóa object nguồn S3**.
-
-Sau khi dry-run đạt, chạy với cấu hình S3 đích:
-
-```bash
-sudo env \
-  NEXTCLOUD_S3_BUCKET='nextcloud-primary' \
-  NEXTCLOUD_S3_ACCESS_KEY='ACCESS_KEY_ID' \
-  NEXTCLOUD_S3_SECRET_KEY='SECRET_ACCESS_KEY' \
-  NEXTCLOUD_S3_HOSTNAME='s3.example.com' \
-  NEXTCLOUD_S3_REGION='HN' \
-  NEXTCLOUD_S3_PORT='443' \
-  NEXTCLOUD_S3_USE_SSL='true' \
-  NEXTCLOUD_S3_PATH_STYLE='true' \
-  NEXTCLOUD_S3_SIGNATURE='v2' \
-  NEXTCLOUD_MIGRATION_OWNER_USER='admin' \
-  bash migrate-s3-external-to-primary.sh --apply --yes
-```
-
-Có thể chỉ định thư mục backup riêng:
-
-```bash
-NEXTCLOUD_MIGRATION_BACKUP_DIR=/mnt/backup/nextcloud-migration
-```
-
-> Không chạy đồng thời người dùng upload/chỉnh sửa file. Nếu lỗi sau khi
-> migration đã bắt đầu, script giữ maintenance mode để bảo vệ dữ liệu; khôi
-> phục theo backup được in trong log. Object cũ của S3 External được giữ lại
-> để kiểm tra và dọn thủ công sau khi xác nhận migration thành công.
+- **Primary**: dữ liệu file chính nằm trên S3; bucket phải **mới, hoàn toàn
+  trống** và dành riêng cho instance Nextcloud đó.
+- Không có chuyển đổi tại chỗ từ local hoặc S3 External sang S3 Primary. Cách
+  duy nhất là cài instance mới với một bucket mới, rồi copy dữ liệu qua
+  Nextcloud sang instance mới nếu cần.
+- Bucket đã có file không thể dùng làm Primary. `files:scan` không tạo được
+  metadata cho Primary, và `files_external:scan` chỉ dành cho External Storage.
+  File có sẵn trong bucket phải được xử lý bằng quy trình khác (ví dụ mount
+  External rồi copy qua Nextcloud), không phải bằng cách trỏ Primary vào bucket
+  đó.
 
 ### Cấu hình khác
 
@@ -611,9 +569,9 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
   giữ để sửa và chạy lại.
 - Tài khoản S3 cần quyền `HeadBucket`, `PutObject`, `DeleteObject`; nếu bật
   autocreate thì cần thêm quyền tạo bucket.
-- Primary Storage có thể dùng bucket có sẵn nếu đặt `objectPrefix` riêng, ví dụ
-  `nextcloud/`. Script chỉ kiểm tra object dưới prefix đó; bucket mới/trống thì
-  giữ mặc định `urn:oid:`.
+- Primary Storage **chỉ dùng bucket mới, hoàn toàn trống**. Script từ chối nếu
+  prefix `urn:oid:` đã có object. Tên file/thư mục của Primary chỉ nằm trong
+  database Nextcloud, nên file có sẵn trong bucket không thể được import.
 - Region có thể để trống; khi đó Nextcloud dùng mặc định `eu-west-1`. Nếu bạn
   nhập region, script dùng `GetBucketLocation` để kiểm tra và báo nếu lệch.
 - Script thêm `request_checksum_calculation` và `response_checksum_validation`
