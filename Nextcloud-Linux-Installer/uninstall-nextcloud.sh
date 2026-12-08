@@ -38,6 +38,14 @@ STARTED_AT="$(now_ms)"
 KEEP_DATA="${NEXTCLOUD_UNINSTALL_KEEP_DATA:-0}"
 ASSUME_YES="${NEXTCLOUD_UNINSTALL_YES:-0}"
 DRY_RUN="${NEXTCLOUD_UNINSTALL_DRY_RUN:-0}"
+HTTP_PORT_OVERRIDE="${NEXTCLOUD_UNINSTALL_HTTP_PORT:-}"
+# Cổng HTTP phát hiện từ Snap và kết quả xử lý firewall để in trong tổng kết.
+NC_HTTP_PORT=""
+FIREWALL_RULE_FOUND=0
+FIREWALL_NOTE=""
+# Chỉ đóng cổng khi Nextcloud Snap thực sự có mặt lúc bắt đầu, để không xoá
+# rule của dịch vụ khác (ví dụ web server dùng cổng 80) trên máy không liên quan.
+SNAP_PRESENT=0
 
 # Trạng thái dùng chung cho log, báo cáo và chẩn đoán lỗi.
 LOG_FILE=""
@@ -99,6 +107,7 @@ Mặc định:
   - Gỡ Nextcloud Snap
   - XÓA dữ liệu tại /var/snap/nextcloud
   - Xóa file ~/nextcloud-credentials.txt
+  - Đóng cổng HTTP của Nextcloud trên UFW nếu đã mở khi cài
   - Giữ nguyên snapd và các snap khác
 
 Tùy chọn:
@@ -111,6 +120,7 @@ Biến môi trường tương đương:
   NEXTCLOUD_UNINSTALL_KEEP_DATA=0|1
   NEXTCLOUD_UNINSTALL_YES=0|1
   NEXTCLOUD_UNINSTALL_DRY_RUN=0|1
+  NEXTCLOUD_UNINSTALL_HTTP_PORT=<cổng>   # ghi đè cổng cần đóng
 EOF
 }
 
@@ -186,6 +196,98 @@ snap_run() {
   fi
 }
 
+# Đọc cổng HTTP của Nextcloud từ Snap trước khi gỡ (mặc định 80).
+# Phải chạy trước remove_nextcloud vì sau khi gỡ sẽ không còn cấu hình để đọc.
+detect_http_port() {
+  local port=""
+
+  if [[ -n "$HTTP_PORT_OVERRIDE" ]]; then
+    if [[ ! "$HTTP_PORT_OVERRIDE" =~ ^[0-9]+$ ]] ||
+      ((10#$HTTP_PORT_OVERRIDE < 1 || 10#$HTTP_PORT_OVERRIDE > 65535)); then
+      die "NEXTCLOUD_UNINSTALL_HTTP_PORT không hợp lệ: $HTTP_PORT_OVERRIDE."
+    fi
+    NC_HTTP_PORT=$((10#$HTTP_PORT_OVERRIDE))
+    log "INFO" "Cổng HTTP để xử lý firewall (từ biến môi trường): $NC_HTTP_PORT."
+    return 0
+  fi
+
+  if command -v snap >/dev/null 2>&1; then
+    port="$(snap get nextcloud ports.http 2>/dev/null || true)"
+  fi
+  if [[ "$port" =~ ^[0-9]+$ ]] && ((10#$port >= 1 && 10#$port <= 65535)); then
+    NC_HTTP_PORT=$((10#$port))
+    log "INFO" "Cổng HTTP của Nextcloud hiện tại: $NC_HTTP_PORT."
+  else
+    NC_HTTP_PORT=80
+    log "INFO" "Không đọc được cổng HTTP từ Snap; dùng mặc định: $NC_HTTP_PORT."
+  fi
+}
+
+# Kiểm tra UFW có rule ALLOW cho cổng TCP cụ thể hay chưa.
+ufw_rule_exists() {
+  local port="$1" out
+  out="$(as_root ufw status numbered 2>/dev/null || true)"
+  grep -Eq "(^|[^0-9])${port}/tcp([^0-9]|$)" <<<"$out" &&
+    grep -Eq "${port}/tcp.*ALLOW" <<<"$out"
+}
+
+# Đóng cổng HTTP đã mở lúc cài. Chỉ xoá rule khớp đúng cổng, không tắt UFW,
+# và không đụng tới SSH hoặc các rule khác.
+close_http_firewall() {
+  local out
+
+  if ((SNAP_PRESENT == 0)); then
+    FIREWALL_NOTE="không có Nextcloud Snap lúc bắt đầu; giữ nguyên UFW"
+    log "INFO" "Không có Nextcloud Snap; không đóng cổng để tránh ảnh hưởng dịch vụ khác."
+    return 0
+  fi
+
+  if ! command -v ufw >/dev/null 2>&1; then
+    FIREWALL_NOTE="không có UFW; không cần đóng cổng"
+    log "INFO" "Không tìm thấy UFW; bỏ qua bước đóng cổng $NC_HTTP_PORT."
+    return 0
+  fi
+
+  [[ -n "$NC_HTTP_PORT" ]] || detect_http_port
+
+  if ! ufw_rule_exists "$NC_HTTP_PORT"; then
+    FIREWALL_NOTE="không thấy rule TCP/$NC_HTTP_PORT; giữ nguyên UFW"
+    log "INFO" "UFW không có rule ALLOW cho TCP/$NC_HTTP_PORT; không cần đóng."
+    return 0
+  fi
+
+  FIREWALL_RULE_FOUND=1
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    FIREWALL_NOTE="sẽ đóng TCP/$NC_HTTP_PORT trên UFW"
+    log "INFO" "[dry-run] Sẽ chạy: ufw delete allow $NC_HTTP_PORT/tcp"
+    return 0
+  fi
+
+  log "INFO" "Đóng cổng TCP/$NC_HTTP_PORT trên UFW."
+  if out="$(as_root ufw delete allow "$NC_HTTP_PORT/tcp" 2>&1)"; then
+    FIREWALL_NOTE="đã đóng TCP/$NC_HTTP_PORT trên UFW"
+    log "INFO" "Đã xoá rule ALLOW TCP/$NC_HTTP_PORT."
+  else
+    FIREWALL_NOTE="CHƯA đóng được; chạy: sudo ufw delete allow $NC_HTTP_PORT/tcp"
+    log "WARN" "Không xoá được rule TCP/$NC_HTTP_PORT: $out"
+    log "WARN" "Đóng thủ công: sudo ufw delete allow $NC_HTTP_PORT/tcp"
+  fi
+}
+
+# Xác minh rule firewall đã được xoá sau khi đóng cổng.
+verify_firewall() {
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
+  ((FIREWALL_RULE_FOUND)) || return 0
+  command -v ufw >/dev/null 2>&1 || return 0
+
+  if ufw_rule_exists "$NC_HTTP_PORT"; then
+    log "WARN" "Rule TCP/$NC_HTTP_PORT vẫn còn trong UFW; đóng thủ công: sudo ufw delete allow $NC_HTTP_PORT/tcp"
+  else
+    log "INFO" "Đã xác minh: UFW không còn rule ALLOW TCP/$NC_HTTP_PORT."
+  fi
+}
+
 # ===== 5. Xác nhận và kế hoạch =====
 # Hỏi xác nhận bằng cách nhập UNINSTALL, trừ khi --yes/--dry-run.
 confirm_uninstall() {
@@ -226,17 +328,12 @@ show_plan() {
   local data_action="xóa dữ liệu /var/snap/nextcloud"
   local cred_action="xóa ~/nextcloud-credentials.txt"
 
-  if ! snap_installed; then
-    log "INFO" "Không có Nextcloud Snap; kế hoạch không có thay đổi."
-    return 0
-  fi
-
   if [[ "$KEEP_DATA" -eq 1 ]]; then
     data_action="giữ dữ liệu /var/snap/nextcloud"
     cred_action="giữ ~/nextcloud-credentials.txt"
   fi
 
-  log "INFO" "Kế hoạch: gỡ snap nextcloud; $data_action; $cred_action."
+  log "INFO" "Kế hoạch: gỡ snap nextcloud; $data_action; $cred_action; đóng cổng TCP/${NC_HTTP_PORT:-?} trên UFW nếu có rule."
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "INFO" "[dry-run] Không thực hiện thay đổi nào."
   fi
@@ -389,6 +486,10 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'Nextcloud  : %s (snap)\n' "$snap_state"
   printf 'Dữ liệu    : %s\n' "$data_state"
+  if [[ -n "$NC_HTTP_PORT" ]]; then
+    printf 'Cổng HTTP  : %s\n' "$NC_HTTP_PORT"
+    [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+  fi
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if [[ -e "$LOG_LATEST" ]]; then
@@ -456,12 +557,22 @@ main() {
   [[ "$EUID" -ne 0 ]] || log "WARN" "Đang chạy bằng root; dữ liệu của root sẽ được xử lý."
 
   run_step "Xác nhận phạm vi gỡ cài đặt" confirm_uninstall
+  if snap_installed; then SNAP_PRESENT=1; fi
+  if ((SNAP_PRESENT)) || [[ -n "$HTTP_PORT_OVERRIDE" ]]; then
+    run_step "Đọc cổng HTTP hiện tại" detect_http_port
+  else
+    log "INFO" "Không có Snap và không có NEXTCLOUD_UNINSTALL_HTTP_PORT; bỏ qua kiểm tra cổng."
+  fi
   run_step "Hiển thị kế hoạch" show_plan
 
   if [[ "$DRY_RUN" -eq 0 ]]; then
     run_step "Gỡ Nextcloud Snap" remove_nextcloud
     run_step "Dọn thông tin đăng nhập" remove_credentials
+  fi
+  run_step "Đóng cổng HTTP trên firewall" close_http_firewall
+  if [[ "$DRY_RUN" -eq 0 ]]; then
     run_step "Kiểm tra kết quả" verify_uninstall
+    run_step "Kiểm tra firewall" verify_firewall
   fi
 }
 

@@ -558,11 +558,16 @@ Dùng script (khuyến nghị):
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh | bash
 ```
 
-Mặc định script sẽ gỡ snap, **xóa dữ liệu** và file thông tin đăng nhập; nhập
-`UNINSTALL` để xác nhận.
+Mặc định script sẽ gỡ snap, **xóa dữ liệu**, xóa file thông tin đăng nhập và
+**đóng cổng HTTP đã mở lúc cài**; nhập `UNINSTALL` để xác nhận.
+
+Script tự đọc cổng HTTP từ Snap (`snap get nextcloud ports.http`) **trước khi
+gỡ**, sau đó kiểm tra UFW và chỉ xoá đúng rule `ALLOW` của cổng đó, ví dụ
+`sudo ufw delete allow 24081/tcp`. Script không tắt UFW và không đụng tới rule
+SSH hay các rule khác.
 
 ```bash
-# Giữ dữ liệu và file thông tin đăng nhập, chỉ gỡ snap
+# Giữ dữ liệu và file thông tin đăng nhập, chỉ gỡ snap (vẫn đóng cổng HTTP)
 curl -fsSL --proto '=https' --tlsv1.2 \
   https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud.sh |
   bash -s -- --keep-data
@@ -578,12 +583,21 @@ curl -fsSL --proto '=https' --tlsv1.2 \
   bash -s -- --dry-run
 ```
 
-Hoặc gỡ trực tiếp bằng Snap:
+Nếu Snap không còn để đọc cổng, chỉ định cổng cần đóng bằng biến môi trường:
 
 ```bash
-sudo snap remove nextcloud --purge   # xóa cả dữ liệu
-sudo snap remove nextcloud           # giữ dữ liệu
+NEXTCLOUD_UNINSTALL_HTTP_PORT=24081 \
+  bash uninstall-nextcloud.sh --yes
 ```
+
+Kiểm tra lại sau khi gỡ:
+
+```bash
+sudo ufw status numbered
+```
+
+Tổng kết của script luôn in dòng `Firewall` cho biết đã đóng cổng hay chưa. Nếu
+chưa đóng được, script in lệnh cần chạy thủ công.
 
 > Nếu cần sao lưu trước khi xóa, chạy `sudo nextcloud.export` khi Nextcloud còn
 > hoạt động.
@@ -653,6 +667,10 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Cài đặt S3 primary, root: `/var/log/nextcloud-s3-installer/`
 - Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`
 - Gỡ cài đặt, root: `/var/log/nextcloud-uninstaller/`
+
+`uninstall-nextcloud.sh` tự đóng cổng HTTP của Nextcloud trên UFW nếu installer
+đã mở lúc cài. Script chỉ xoá rule khớp đúng cổng đọc từ Snap (hoặc từ
+`NEXTCLOUD_UNINSTALL_HTTP_PORT`), không tắt UFW và không đụng rule SSH.
 
 Mỗi lần chạy tạo một file log mới. Mỗi thư mục cũng có `latest.log` trỏ tới
 lần chạy gần nhất, nên dùng `tail -F` để luôn thấy log mới thay vì mở lại file
