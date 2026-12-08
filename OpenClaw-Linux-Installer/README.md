@@ -13,7 +13,6 @@ sau bước cài CLI.
 ## Mục lục
 
 - [Hệ điều hành](#he-dieu-hanh)
-  - [Ma trận tương thích Linux](#ma-tran-tuong-thich)
 - [Chạy một lệnh](#chay-mot-lenh)
   - [Cấu hình Control UI](#cau-hinh-control-ui)
 - [Kiểm tra lỗi cài đặt](#kiem-tra-loi)
@@ -43,44 +42,6 @@ OpenClaw hiện hỗ trợ Node.js 24.16.0+ hoặc 26.1.0+; nên dùng ít nhấ
 Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`. Nếu phiên bản hiện tại thấp
 hơn, script sẽ nâng cùng dòng LTS bằng NVM hoặc package manager hệ thống trước
 khi cài OpenClaw.
-
-<a id="ma-tran-tuong-thich"></a>
-
-### Ma trận tương thích Linux — kiểm tra ngày 2026-12-07
-
-Đây là đánh giá theo mã script và yêu cầu upstream, **không phải kết quả test
-thật trên từng image**. Hiện repository mới có test thực tế trên Ubuntu; các
-dòng `Có điều kiện` phải test lại trên image cụ thể trước khi dùng production.
-
-| Linux image / phiên bản | Trạng thái với `install-openclaw.sh` | Điều kiện chính |
-|---|---|---|
-| Ubuntu 22.04 / 24.04 / 26.04 | Có thể dùng theo thiết kế; chỉ Ubuntu image hiện tại đã được test | `apt`, x64/ARM64, Node đạt chuẩn, systemd user |
-| Debian 12 / 13 | Có điều kiện, chưa test | `apt`, glibc, Node đạt chuẩn, systemd user |
-| Fedora bản đang được hỗ trợ | Có điều kiện, chưa test | `dnf`, Node đạt chuẩn, systemd user |
-| RHEL / Rocky / AlmaLinux 9 / 10 | Có điều kiện, chưa test | `dnf`/`yum`; có thể cần Node user-space vì SQLite của Node distro |
-| Arch Linux và derivative rolling | Có điều kiện, chưa test | `pacman`, x64/ARM64, Node đạt chuẩn, systemd user |
-| Raspberry Pi OS 64-bit Bookworm/Trixie | Có điều kiện, chưa test | ARM64 (`aarch64`), nên có ít nhất 1 GB RAM và swap |
-| Alpine Linux 64-bit | Có điều kiện rủi ro cao, chưa test | musl, `apk`, Node phải vượt kiểm tra SQLite; nên dùng image Node Alpine chính thức |
-| openSUSE / SLES | Không cam kết bởi script này | Có nhánh `zypper` để bootstrap package nhưng upstream Node bootstrap không được xác nhận |
-| Linux 32-bit, ARMv6/ARMv7, ppc64el và kiến trúc khác | Không hỗ trợ | OpenClaw/Node không có đường cài Linux ARMv7 chính thức tương ứng |
-| Container/distroless/WSL không có systemd user | Không phù hợp với script này | Bước `openclaw gateway install`/`start` cần service manager; dùng Docker hoặc chạy foreground riêng |
-
-“Có điều kiện” không phải là bảo đảm tương thích. Package manager chỉ cho biết
-script có thể cài một số dependency; nó không xác nhận glibc, SQLite, Node
-binary, native dependency hoặc systemd của image. Với RPM distro, Node do distro
-cung cấp có thể liên kết SQLite không an toàn; OpenClaw upstream có thể chuyển
-sang Node user-space, nhưng wrapper này vẫn cần được kiểm thử trên image thật.
-
-Không nên suy ra rằng một image có `apt`, `dnf`, `pacman`, `apk` hoặc `zypper`
-là tự động được hỗ trợ. Các bản phát hành không nằm trong bảng, image tối giản,
-image không có systemd, hoặc image dùng libc/kiến trúc khác cần cài thủ công
-hoặc dùng image/container chính thức của OpenClaw.
-
-Nguồn đối chiếu:
-
-- [OpenClaw install requirements](https://docs.openclaw.ai/install)
-- [Node.js compatibility](https://docs.openclaw.ai/install/node-compatibility)
-- [OpenClaw Linux platform notes](https://docs.openclaw.ai/platforms/linux)
 
 <a id="chay-mot-lenh"></a>
 

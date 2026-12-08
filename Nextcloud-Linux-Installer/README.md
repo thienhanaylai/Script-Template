@@ -56,46 +56,6 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 
 Script tự cài `snapd` nếu máy chưa có.
 
-### Ma trận tương thích Linux — kiểm tra ngày 2026-12-07
-
-Hai file `install-nextcloud.sh` và `install-nextcloud-s3.sh` **không phải
-installer cho mọi Linux image**. Cả hai script hiện:
-
-- chỉ chấp nhận chính xác `ID=ubuntu` trong `/etc/os-release`;
-- cài `snapd` thiếu bằng `apt-get`;
-- yêu cầu hệ thống đang boot với `systemd`;
-- chỉ chấp nhận `x86_64`/`amd64` hoặc `aarch64`/`arm64`;
-- dùng các đường dẫn và service của Nextcloud Snap.
-
-| Linux image / phiên bản | Trạng thái với hai installer Nextcloud | Ghi chú |
-|---|---|---|
-| Ubuntu 22.04 / 24.04 / 26.04 64-bit | Có thể dùng theo thiết kế; chỉ Ubuntu image hiện tại đã được test | Cần `systemd`, `sudo`/root, `/var` đủ chỗ và snapd hoạt động |
-| Ubuntu 20.04 trở xuống | Không ghi nhận hỗ trợ cho repository này | Snap Store có thể còn hỗ trợ một số bản cũ, nhưng script không kiểm tra/không test các bản đó |
-| Debian 12 / 13 | Không dùng trực tiếp | Script dừng vì `ID=debian`, dù Debian có thể cài snapd thủ công |
-| Fedora, RHEL, Rocky, AlmaLinux | Không dùng trực tiếp | Script dừng vì không phải Ubuntu; không có nhánh cài snapd bằng `dnf`/`yum` |
-| Arch, Manjaro, openSUSE | Không dùng trực tiếp | Script dừng trước khi cài; Snap Store có tài liệu riêng nhưng wrapper này không hỗ trợ |
-| Linux Mint, Pop!_OS, elementary, KDE neon và Ubuntu derivative khác | Không dùng trực tiếp | Nhiều bản dùng `ID` riêng, không vượt qua kiểm tra `ID=ubuntu` |
-| Raspberry Pi OS 64-bit | Không dùng trực tiếp | Snap có thể có hướng dẫn riêng, nhưng script hiện không nhận `ID=raspbian` |
-| Alpine, container, WSL không có systemd đầy đủ | Không dùng | Không đáp ứng đồng thời kiểm tra distro/systemd của script |
-| ARM 32-bit, i386 và kiến trúc khác | Không hỗ trợ | Script tự từ chối; chỉ giữ x86_64/ARM64 |
-
-Đây là ma trận theo mã script và tài liệu upstream, **không phải test thật trên
-từng image**. Hiện mới có kiểm thử thực tế trên Ubuntu; chưa được phép gọi
-Debian/Fedora/Arch/Raspberry Pi OS là “đã hỗ trợ” cho hai installer này.
-
-Trang Snap Store của Nextcloud có hướng dẫn cho nhiều distro hơn, nhưng điều đó
-chỉ xác nhận Snap có thể được cài theo cách riêng. Nó không làm cho hai script
-này tương thích với các distro đó, vì script còn có guard Ubuntu, `apt-get`,
-`systemd` và đường dẫn Snap riêng. Nếu cần Debian/Fedora/Arch/openSUSE, hãy
-cài `snapd` theo tài liệu distro, cài `nextcloud` thủ công rồi cấu hình theo
-tài liệu Snap; không chạy hai installer này như thể chúng đã được hỗ trợ.
-
-Nguồn đối chiếu:
-
-- [Nextcloud Snap README](https://github.com/nextcloud-snap/nextcloud-snap)
-- [Nextcloud Snap trên Snap Store](https://snapcraft.io/nextcloud)
-- [Nextcloud Snap port configuration](https://github.com/nextcloud-snap/nextcloud-snap/wiki/Port-configuration)
-
 <a id="cong-http"></a>
 
 ## Cổng HTTP (tùy chọn hoặc ngẫu nhiên)
