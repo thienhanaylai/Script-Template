@@ -3,7 +3,9 @@
 Script cài **Nextcloud** theo cách đơn giản nhất trên Ubuntu bằng Snap chính
 thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên dưới.
 
-## Mục lục
+# Mục lục
+
+## Cài đặt
 
 - [Chọn đúng loại S3](#chon-loai-s3)
 - [Yêu cầu](#yeu-cau)
@@ -18,17 +20,23 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
 - [Script `install-nextcloud.sh` làm gì](#script-external)
 - [Kết quả của `install-nextcloud.sh`](#ket-qua-external)
+
+## Cấu hình
+
 - [Cấu hình sau](#cau-hinh-sau)
   - [Bật HTTPS](#bat-https)
   - [Thêm domain](#them-domain)
   - [Kết nối S3 External Storage](#ket-noi-s3-external)
   - [S3 Primary Storage khác gì?](#s3-primary-khac-gi)
   - [Cấu hình khác](#cau-hinh-khac)
-  - [Gỡ cài đặt](#go-cai-dat)
 - [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac)
 - [Tùy chọn qua biến môi trường](#bien-moi-truong)
 - [Lưu ý](#luu-y)
 - [Log](#log)
+
+## Gỡ cài đặt
+
+- [Gỡ cài đặt](#go-cai-dat)
 
 <a id="chon-loai-s3"></a>
 
@@ -599,7 +607,7 @@ trong giao diện quản trị sau khi đăng nhập. Cảnh báo cấu hình n�
 
 <a id="go-cai-dat"></a>
 
-### Gỡ cài đặt
+## Gỡ cài đặt
 
 Dùng script (khuyến nghị):
 

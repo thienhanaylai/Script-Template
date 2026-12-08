@@ -10,14 +10,22 @@ Script chỉ cài `openclaw@latest` theo phương thức npm. Installer chính t
 không chạy onboarding. Script này tự cấu hình Gateway và cài Control UI service
 sau bước cài CLI.
 
-## Mục lục
+# Mục lục
+
+## Cài đặt
 
 - [Hệ điều hành](#he-dieu-hanh)
 - [Chạy một lệnh](#chay-mot-lenh)
-  - [Cấu hình Control UI](#cau-hinh-control-ui)
+- [Nguồn cài đặt](#nguon-cai-dat)
+
+## Cấu hình
+
+- [Cấu hình Control UI](#cau-hinh-control-ui)
 - [Kiểm tra lỗi cài đặt](#kiem-tra-loi)
 - [Log và mã thoát](#log-va-ma-thoat)
-- [Nguồn cài đặt](#nguon-cai-dat)
+
+## Gỡ cài đặt
+
 - [Gỡ cài đặt](#go-cai-dat)
 
 <a id="he-dieu-hanh"></a>
