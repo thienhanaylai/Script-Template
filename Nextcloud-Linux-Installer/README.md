@@ -705,6 +705,10 @@ Lưu ý:
   không còn cảnh báo "không cài được module" thừa.
 - Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
+- Nginx được cấu hình trả `.mjs` với `Content-Type: application/javascript`
+  (nhiều bản nginx không map sẵn). Thiếu bước này Nextcloud 30+ tải được trang
+  nhưng **Settings/Files trắng** vì trình duyệt chặn ES module; script kiểm tra
+  MIME sau khi cài và dừng kèm hướng dẫn nếu sai.
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.
 - Bước tải in `Phiên bản Nextcloud mới nhất: X` và `Đã cài Nextcloud X`; tổng kết
   ghi `Nextcloud : X (mới nhất)` nếu trùng, ngược lại `(mới nhất: Y)`. Nguồn bản

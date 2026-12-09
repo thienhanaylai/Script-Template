@@ -865,6 +865,15 @@ server {
     access_log /var/log/nginx/nextcloud.access.log;
     error_log  /var/log/nginx/nextcloud.error.log;
 
+    # Nextcloud 30+ dùng ES module (.mjs); nhiều bản nginx không map sẵn
+    # nên trả application/octet-stream và trình duyệt chặn -> Settings trắng.
+    location ~* \.mjs\$ {
+        types { application/javascript mjs; }
+        default_type application/javascript;
+        try_files \$uri /index.php\$request_uri;
+        access_log off;
+    }
+
     location = /robots.txt { allow all; log_not_found off; access_log off; }
     location ^~ /.well-known {
         location = /.well-known/carddav { return 301 /remote.php/dav/; }
@@ -1219,6 +1228,21 @@ collect_versions() {
   [[ -n "$REDIS_VERSION" ]] || REDIS_VERSION="không đọc được"
 }
 
+# Nextcloud dùng ES module (.mjs); sai MIME là giao diện trắng.
+verify_static_mime() {
+  local file name mime=""
+  command -v curl >/dev/null 2>&1 || return 0
+  file="$(find "$NC_DIR/dist" -maxdepth 1 -name '*.mjs' -print -quit 2>/dev/null || true)"
+  [[ -n "$file" ]] || return 0
+  name="$(basename "$file")"
+  mime="$(curl -fsSI --max-time 10 "http://127.0.0.1:$NC_HTTP_PORT/dist/$name" 2>/dev/null |
+    tr -d '\r' | awk 'tolower($1) == "content-type:" { print $2; exit }')"
+  if [[ "$mime" != *javascript* ]]; then
+    die "Nginx trả Content-Type sai cho .mjs (${mime:-không có}); giao diện Settings sẽ trắng. Thêm 'types { application/javascript mjs; }' vào server block rồi reload nginx."
+  fi
+  log "INFO" "MIME .mjs hợp lệ: $name -> $mime"
+}
+
 verify_nextcloud() {
   local out
   out="$(occ status 2>&1)" || die "Không đọc được trạng thái Nextcloud: $out"
@@ -1235,6 +1259,7 @@ verify_nextcloud() {
     curl -fsS --max-time 10 "http://127.0.0.1:$NC_HTTP_PORT/status.php" >/dev/null ||
       log "WARN" "Chưa gọi được status.php; kiểm tra nginx/php-fpm."
   fi
+  verify_static_mime
   collect_versions
 }
 
