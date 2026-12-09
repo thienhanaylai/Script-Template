@@ -618,6 +618,12 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.
 - Mặc định chỉ HTTP. Cần HTTPS thì dùng reverse proxy hoặc certbot.
+- Khi dùng cổng khác 80, script tự đặt `overwritehost` = `<IP>:<cổng>` để
+  Nextcloud giữ nguyên cổng trong URL tuyệt đối (Location, link trong mail).
+  Nếu sau này gắn domain riêng, gỡ giá trị này:
+  `sudo -u www-data php /var/www/nextcloud/occ config:system:delete overwritehost`.
+- Truy cập `/` khi chưa đăng nhập sẽ chuyển sang `/login`; đây là hành vi chuẩn
+  của Nextcloud, không phải lỗi cài đặt. Đăng nhập xong `/` mới là trang Files.
 - Trên EL, script cấu hình SELinux context cho `/var/www/nextcloud`; nếu vẫn bị
   chặn, kiểm tra `audit2allow`/`/var/log/audit/audit.log`.
 - Nên chạy thử trên từng VM (Ubuntu, Debian, CentOS, Alma) trước khi dùng thật;

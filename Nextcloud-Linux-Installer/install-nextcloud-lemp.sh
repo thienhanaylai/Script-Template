@@ -73,7 +73,6 @@ NC_DB_PASS="${NEXTCLOUD_LEMP_DB_PASS:-}"
 NC_HTTP_PORT=""
 REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
 RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-1}"
-RANDOM_PORT_EXPLICIT="${NEXTCLOUD_RANDOM_PORT+x}"
 MIN_FREE_MB=2048
 WARN_MEMORY_MB=1024
 RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
@@ -84,7 +83,6 @@ LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 SERVER_IP=""
 NC_VERSION=""
-NC_LATEST_VERSION=""
 PHP_VERSION=""
 PHP_VER=""
 PHP_PREFIX=""
@@ -98,7 +96,6 @@ OS_VERSION=""
 FIREWALL_NOTE=""
 CRED_FILE=""
 MYSQL_BIN=""
-STEP_START=0
 STEP_TIMES=()
 
 # ===== 2. Log và lỗi =====
@@ -264,7 +261,6 @@ random_free_port() {
 }
 
 resolve_http_port() {
-  local current=""
   if [[ -n "$REQUESTED_HTTP_PORT" ]]; then
     [[ "$REQUESTED_HTTP_PORT" =~ ^[0-9]+$ ]] ||
       die "NEXTCLOUD_HTTP_PORT phải là số: $REQUESTED_HTTP_PORT."
@@ -438,7 +434,7 @@ prepare_php_repo() {
       as_root dnf config-manager --set-enabled crb >/dev/null 2>&1 ||
         as_root dnf config-manager --set-enabled powertools >/dev/null 2>&1 ||
         true
-      dnf_try "https://rpms.remirepo.net/enterprise/remi-release-$(rpm -E %{rhel}).rpm"
+      dnf_try "https://rpms.remirepo.net/enterprise/remi-release-$(rpm -E '%{rhel}').rpm"
       as_root dnf module reset -y php >/dev/null 2>&1 || true
       if ! as_root dnf module enable -y php:remi-8.4 >/dev/null 2>&1; then
         log "WARN" "Không bật được module php:remi-8.4; sẽ dùng PHP mặc định của distro."
@@ -799,6 +795,15 @@ configure_nextcloud() {
   occ config:system:set overwrite.cli.url --value="$url" >/dev/null ||
     die "Không đặt được overwrite.cli.url."
   occ config:system:set overwriteprotocol --value=http >/dev/null || true
+  # Nextcloud bỏ cổng khi dựng URL tuyệt đối (Location, link trong mail),
+  # nên phải ép host:port bằng overwritehost khi không dùng cổng 80.
+  if [[ "$NC_HTTP_PORT" != "80" ]]; then
+    occ config:system:set overwritehost --value="$SERVER_IP:$NC_HTTP_PORT" \
+      >/dev/null ||
+      die "Không đặt được overwritehost $SERVER_IP:$NC_HTTP_PORT."
+  else
+    occ config:system:delete overwritehost >/dev/null 2>&1 || true
+  fi
   occ background:cron >/dev/null || log "WARN" "Không đặt được background job mode cron."
   occ config:system:set maintenance_window_start --type=integer --value=1 >/dev/null || true
 
@@ -872,7 +877,6 @@ collect_versions() {
   out="$(occ status 2>/dev/null || true)"
   NC_VERSION="$(awk -F': ' '/versionstring:/ { print $2; exit }' <<<"$out")"
   [[ -n "$NC_VERSION" ]] || NC_VERSION="không đọc được"
-  NC_LATEST_VERSION="$NC_VERSION"
   collect_php_version
   DB_VERSION="$("${MYSQL_BIN:-mysql}" --version 2>/dev/null | head -n 1 | tr -d '\r')"
   [[ -n "$DB_VERSION" ]] || DB_VERSION="không đọc được"
@@ -947,7 +951,6 @@ run_step() {
   shift
   LAST_STEP="$name"
   start="$(now_ms)"
-  STEP_START="$start"
   log "INFO" "Bắt đầu: $name"
   if "$@"; then
     elapsed=$(( $(now_ms) - start ))
