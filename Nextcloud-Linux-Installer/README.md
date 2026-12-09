@@ -19,6 +19,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [Non-Amazon hosted S3](#non-amazon-s3)
   - [Cách 2 — cài hoàn toàn tự động](#cai-s3-primary-cach-2)
   - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
+- [Cài bằng LEMP (Ubuntu/Debian/CentOS/AlmaLinux)](#cai-lemp)
 - [Sơ đồ quy trình cài đặt](#so-do-quy-trinh)
 - [Script `install-nextcloud.sh` làm gì](#script-external)
 - [Kết quả của `install-nextcloud.sh`](#ket-qua-external)
@@ -38,7 +39,8 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 
 ## Gỡ cài đặt
 
-- [Gỡ cài đặt](#go-cai-dat)
+- [Gỡ cài đặt (Snap)](#go-cai-dat)
+- [Gỡ cài đặt LEMP](#go-cai-dat-lemp)
 
 <a id="chon-loai-s3"></a>
 
@@ -48,6 +50,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 |---|---|---|---|
 | `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
+| `install-nextcloud-lemp.sh` | **LEMP, local** | Local: `/var/www/nextcloud/data` | Không dùng snap; Nginx + PHP-FPM + MariaDB + Redis |
 
 > `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
 > hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả dữ liệu của
@@ -120,14 +123,36 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 
 ## Yêu cầu
 
-- Ubuntu **22.04 / 24.04 / 26.04** (64-bit).
+- **Ubuntu 22.04 / 24.04 / 26.04** (64-bit) — được Nextcloud Snap hỗ trợ chính thức.
+- **Debian 12/13, CentOS Stream 9/10, AlmaLinux 9/10, Rocky 9/10** — chạy được
+  nhưng **không được Nextcloud Snap hỗ trợ chính thức**. Script cảnh báo rõ và
+  cài `snapd` từ APT (Debian) hoặc EPEL (RHEL family).
 - Quyền `root` hoặc user có `sudo`.
 - RAM tối thiểu khoảng **1 GB** (nên 2 GB nếu dùng nhiều app).
 - Cổng HTTP ngẫu nhiên chưa bị chiếm; cổng 80 chỉ dùng khi đặt
   `NEXTCLOUD_RANDOM_PORT=0`; 443 nếu bật HTTPS.
 - Dung lượng trống trên `/var` tối thiểu **2 GB** (nên 10 GB trở lên).
 
-Script tự cài `snapd` nếu máy chưa có.
+Script tự cài `snapd` nếu máy chưa có:
+
+| Distro | Cách cài snapd |
+|---|---|
+| Ubuntu / Debian | `apt-get install snapd` |
+| CentOS Stream / AlmaLinux / Rocky | `dnf install epel-release snapd` + symlink `/snap`, thêm `squashfuse` khi thiếu module squashfs |
+
+> Snap trên RHEL family chạy dưới SELinux, không phải AppArmor như Ubuntu. Cơ
+> chế confinement khác và một số tính năng có thể không hoạt động như trên
+> Ubuntu; hãy kiểm thử trước khi dùng cho dữ liệu thật.
+
+Firewall được xử lý theo backend đang bật:
+
+| Distro | Firewall |
+|---|---|
+| Ubuntu / Debian | UFW (nếu đang active) |
+| CentOS Stream / AlmaLinux / Rocky | firewalld |
+
+Script không tự bật firewall. Khi gỡ cài đặt, script đóng đúng cổng đã mở trên
+backend tương ứng.
 
 <a id="cong-http"></a>
 
@@ -519,6 +544,85 @@ flowchart TD
     J --> K["In tổng kết"]
 ```
 
+<a id="cai-lemp"></a>
+
+## Cài bằng LEMP (Ubuntu/Debian/CentOS/AlmaLinux)
+
+`install-nextcloud-lemp.sh` không dùng Snap. Script cài trực tiếp từ tarball
+chính thức với **Nginx + PHP-FPM + MariaDB + Redis**, dùng được trên cả 4 OS.
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
+```
+
+> Máy tối giản (Debian netinst, Alma/CentOS minimal) có thể chưa có `curl`:
+>
+> ```bash
+> # Debian/Ubuntu
+> sudo apt-get update && sudo apt-get install -y curl ca-certificates
+> # CentOS/Alma/Rocky
+> sudo dnf install -y curl ca-certificates
+> ```
+>
+> Sau đó chạy lại lệnh cài.
+
+### Luồng kiểm tra
+
+1. **OS**: đọc `/etc/os-release`, chỉ nhận Ubuntu, Debian, CentOS Stream,
+   AlmaLinux, Rocky; kiểm tra systemd, kiến trúc, RAM, dung lượng, cổng.
+2. **PHP**: cần 8.3–8.5. Nếu distro cũ hơn, tự thêm repo.
+3. **Database**: MariaDB; EL9 dùng module 10.11 nếu có.
+4. **Nginx + PHP-FPM + Redis**: cài, bật service, cấu hình PHP.
+5. **Nextcloud**: tải `latest.tar.bz2`, xác minh SHA-256, giải nén,
+   `occ maintenance:install`, trusted domain, cron, firewall, SELinux.
+6. **Tổng kết**: phiên bản OS, Nginx, PHP, MariaDB, Redis, Nextcloud.
+
+### Repo PHP theo OS
+
+| OS | PHP mặc định | Repo thêm khi cần |
+|---|---|---|
+| Ubuntu 26.04 | 8.5 | Không cần |
+| Ubuntu 24.04 | 8.3 | Không cần |
+| Ubuntu 22.04 | 8.1 | PPA `ondrej/php` → 8.4 |
+| Debian 13 | 8.4 | Không cần |
+| Debian 12 | 8.2 | `packages.sury.org/php` → 8.4 |
+| AlmaLinux 10.x | 8.3 | Không cần |
+| CentOS Stream 9 / AlmaLinux 9.x | 8.0 | EPEL + Remi `php:remi-8.4` |
+
+### Biến môi trường
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NEXTCLOUD_ADMIN_USER` | `admin` | Tài khoản quản trị |
+| `NEXTCLOUD_ADMIN_PASS` | ngẫu nhiên | Mật khẩu admin |
+| `NEXTCLOUD_HTTP_PORT` | — | Cổng HTTP cố định |
+| `NEXTCLOUD_RANDOM_PORT` | `1` | `0` để dùng cổng 80 |
+| `NEXTCLOUD_LEMP_DIR` | `/var/www/nextcloud` | Thư mục cài đặt |
+| `NEXTCLOUD_LEMP_DATA_DIR` | `<dir>/data` | Thư mục dữ liệu |
+| `NEXTCLOUD_LEMP_DB_NAME` | `nextcloud` | Tên database |
+| `NEXTCLOUD_LEMP_DB_USER` | `nextcloud` | User database |
+| `NEXTCLOUD_LEMP_DB_PASS` | ngẫu nhiên | Mật khẩu database |
+
+Ví dụ chọn cổng và mật khẩu:
+
+```bash
+export NEXTCLOUD_HTTP_PORT=24081
+export NEXTCLOUD_ADMIN_PASS='MatKhauManh123'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
+```
+
+### Lưu ý
+
+- Bản này **chỉ local storage**; chưa hỗ trợ S3 Primary/External như bộ Snap.
+- Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
+  [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
+- Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.
+- Mặc định chỉ HTTP. Cần HTTPS thì dùng reverse proxy hoặc certbot.
+- Trên EL, script cấu hình SELinux context cho `/var/www/nextcloud`; nếu vẫn bị
+  chặn, kiểm tra `audit2allow`/`/var/log/audit/audit.log`.
+- Nên chạy thử trên từng VM (Ubuntu, Debian, CentOS, Alma) trước khi dùng thật;
+  bản LEMP này mới hơn bộ Snap và cần kiểm thử thực tế.
+
 <a id="script-external"></a>
 
 ## Script `install-nextcloud.sh` làm gì (S3 External)
@@ -546,6 +650,8 @@ Sau khi chạy xong, script in:
 - Tài khoản admin và mật khẩu (chỉ hiện một lần)
 - Đường dẫn file lưu thông tin đăng nhập
 - Thư mục dữ liệu: `/var/snap/nextcloud/common/nextcloud/data`
+- Phiên bản để đối chiếu: hệ điều hành + kiến trúc, Nextcloud, Snap (kèm kênh),
+  bản `latest/stable`, PHP, MySQL, Redis, Apache
 - Tổng thời gian và thời gian của từng bước: dưới 1 giây là `ms`, dưới 1 phút
   là `x.xs`, từ 1 phút là `Xm YYs`, từ 1 giờ là `Xh Ym Zs`
 - Trạng thái External Storage và mount S3 (nếu có)
@@ -691,7 +797,7 @@ trong giao diện quản trị sau khi đăng nhập. Cảnh báo cấu hình n�
 
 <a id="go-cai-dat"></a>
 
-## Gỡ cài đặt
+## Gỡ cài đặt (Snap)
 
 Dùng script (khuyến nghị):
 
@@ -795,6 +901,121 @@ chưa đóng được, script in lệnh cần chạy thủ công, và dòng `Exp
 > [Chuyển Nextcloud sang máy chủ khác](#chuyen-may-khac) và dùng
 > `nextcloud.import <thư-mục-export>`. Nếu export thất bại, script dừng trước khi
 > gỡ; dùng `--no-export` nếu vẫn muốn bỏ qua.
+
+<a id="go-cai-dat-lemp"></a>
+
+## Gỡ cài đặt LEMP
+
+Dùng `uninstall-nextcloud-lemp.sh` cho bản cài bằng `install-nextcloud-lemp.sh`:
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud-lemp.sh | bash
+```
+
+Script đọc `config.php` để lấy database, user database và thư mục dữ liệu, đọc
+cổng từ `/etc/nginx/conf.d/nextcloud.conf`. Mặc định script sẽ:
+
+- Export **database + config + cấu hình Nginx** trước khi gỡ.
+- Xoá server block `/etc/nginx/conf.d/nextcloud.conf` và reload Nginx.
+- Xoá cron `/etc/cron.d/nextcloud`.
+- Xoá database và user database của Nextcloud.
+- Xoá thư mục cài đặt (và thư mục dữ liệu nếu nằm ngoài).
+- Xoá `~/nextcloud-credentials.txt`.
+- Đóng cổng HTTP đã mở lúc cài trên UFW/firewalld.
+- **Giữ** gói Nginx/PHP/MariaDB/Redis để không ảnh hưởng site khác.
+
+Khi chạy tương tác, script hỏi chọn:
+
+```text
+1) Export database/config, gỡ Nextcloud, XÓA dữ liệu (mặc định)
+2) Export database/config, gỡ Nextcloud, GIỮ dữ liệu
+3) Không export, gỡ Nextcloud, XÓA dữ liệu
+4) Hủy
+```
+
+Sau khi chọn, vẫn phải nhập `UNINSTALL`. Khi dùng `--yes` hoặc các flag bên dưới,
+script bỏ qua menu và dùng đúng lựa chọn đã chỉ định.
+
+Bản export mặc định nằm tại `~/nextcloud-backup-<timestamp>/`:
+
+```text
+database.sql          # dump database
+config.php            # cấu hình Nextcloud
+nginx-nextcloud.conf  # server block cũ
+status.txt            # occ status
+apps.txt              # danh sách app
+RESTORE.txt           # hướng dẫn khôi phục
+```
+
+Chọn chỗ khác bằng `--export-dir`, miễn là **ngoài** thư mục cài đặt và thư mục
+dữ liệu. Script từ chối nếu đích export nằm trong vùng sẽ bị xoá:
+
+```bash
+--export-dir /mnt/backup/nextcloud
+--export-dir /root/nc-backup
+```
+
+```bash
+# Giữ dữ liệu và file thông tin đăng nhập
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud-lemp.sh |
+  bash -s -- --keep-data
+
+# Bỏ qua export database/config
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud-lemp.sh |
+  bash -s -- --no-export --yes
+
+# Gỡ thêm gói Nginx + PHP-FPM (MariaDB/Redis vẫn giữ)
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud-lemp.sh |
+  bash -s -- --remove-packages --yes
+
+# Chỉ xem kế hoạch, không thay đổi hệ thống
+curl -fsSL --proto '=https' --tlsv1.2 \
+  https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/uninstall-nextcloud-lemp.sh |
+  bash -s -- --dry-run
+```
+
+Nếu cấu hình Nginx đã mất trước khi gỡ, chỉ định cổng cần đóng:
+
+```bash
+NEXTCLOUD_UNINSTALL_HTTP_PORT=21981 bash uninstall-nextcloud-lemp.sh --yes
+```
+
+Biến môi trường tương đương:
+
+| Biến | Mặc định | Ý nghĩa |
+|---|---|---|
+| `NEXTCLOUD_UNINSTALL_KEEP_DATA` | `0` | `1` để giữ dữ liệu và credentials |
+| `NEXTCLOUD_UNINSTALL_EXPORT` | `1` | `0` để bỏ qua export |
+| `NEXTCLOUD_UNINSTALL_EXPORT_DIR` | `~/nextcloud-backup-<timestamp>` | Thư mục nhận export |
+| `NEXTCLOUD_UNINSTALL_REMOVE_PACKAGES` | `0` | `1` để gỡ Nginx + PHP-FPM |
+| `NEXTCLOUD_UNINSTALL_YES` | `0` | `1` để không hỏi xác nhận |
+| `NEXTCLOUD_UNINSTALL_DRY_RUN` | `0` | `1` để chỉ xem kế hoạch |
+| `NEXTCLOUD_UNINSTALL_HTTP_PORT` | đọc từ Nginx | Cổng cần đóng trên firewall |
+| `NEXTCLOUD_LEMP_DIR` | `/var/www/nextcloud` | Thư mục cài đặt |
+| `NEXTCLOUD_LEMP_DATA_DIR` | `<dir>/data` | Thư mục dữ liệu |
+| `NEXTCLOUD_LEMP_DB_NAME` | đọc từ `config.php` | Tên database |
+| `NEXTCLOUD_LEMP_DB_USER` | đọc từ `config.php` | User database |
+
+Khi export thất bại, script dừng **trước khi gỡ** và in nguyên output lỗi của
+`mariadb-dump`/`mysqldump`; dùng `--no-export` nếu vẫn muốn bỏ qua export.
+Nếu export bị gián đoạn, script cảnh báo kiểm tra maintenance mode:
+
+```bash
+sudo -u www-data php /var/www/nextcloud/occ maintenance:mode --off
+```
+
+> `--remove-packages` không gỡ MariaDB/Redis vì hai dịch vụ này có thể đang chứa
+> database của ứng dụng khác. Muốn gỡ hoàn toàn, chạy thủ công:
+>
+> ```bash
+> # Debian/Ubuntu
+> sudo apt-get purge -y mariadb-server redis-server
+> # CentOS/Alma/Rocky
+> sudo dnf remove -y mariadb-server redis
+> ```
 
 <a id="chuyen-may-khac"></a>
 
@@ -1010,12 +1231,18 @@ Biến S3 được liệt kê trong mục **Kết nối S3** ở trên.
 - Cài đặt S3 external, root: `/var/log/nextcloud-installer/`
 - Cài đặt S3 primary, user thường: `~/.local/state/nextcloud-s3-installer/`
 - Cài đặt S3 primary, root: `/var/log/nextcloud-s3-installer/`
-- Gỡ cài đặt, user thường: `~/.local/state/nextcloud-uninstaller/`
-- Gỡ cài đặt, root: `/var/log/nextcloud-uninstaller/`
+- Cài đặt LEMP, user thường: `~/.local/state/nextcloud-lemp-installer/`
+- Cài đặt LEMP, root: `/var/log/nextcloud-lemp-installer/`
+- Gỡ cài đặt Snap, user thường: `~/.local/state/nextcloud-uninstaller/`
+- Gỡ cài đặt Snap, root: `/var/log/nextcloud-uninstaller/`
+- Gỡ cài đặt LEMP, user thường: `~/.local/state/nextcloud-lemp-uninstaller/`
+- Gỡ cài đặt LEMP, root: `/var/log/nextcloud-lemp-uninstaller/`
 
 `uninstall-nextcloud.sh` tự đóng cổng HTTP của Nextcloud trên UFW nếu installer
 đã mở lúc cài. Script chỉ xoá rule khớp đúng cổng đọc từ Snap (hoặc từ
 `NEXTCLOUD_UNINSTALL_HTTP_PORT`), không tắt UFW và không đụng rule SSH.
+`uninstall-nextcloud-lemp.sh` làm tương tự với UFW/firewalld cho bản LEMP và
+đọc cổng từ `/etc/nginx/conf.d/nextcloud.conf`.
 
 Mỗi lần chạy tạo một file log mới. Mỗi thư mục cũng có `latest.log` trỏ tới
 lần chạy gần nhất, nên dùng `tail -F` để luôn thấy log mới thay vì mở lại file
