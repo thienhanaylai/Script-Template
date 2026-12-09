@@ -577,7 +577,8 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 3. **Database**: MariaDB; EL9 dùng module 10.11 nếu có.
 4. **Nginx + PHP-FPM + Redis**: cài, bật service, cấu hình PHP; bật APCu +
    Redis cache cho Nextcloud khi có extension và dịch vụ đang chạy.
-5. **Nextcloud**: tải `latest.tar.bz2`, xác minh SHA-256, giải nén,
+5. **Nextcloud**: đọc phiên bản mới nhất từ download.nextcloud.com, tải
+   `latest.tar.bz2`, xác minh SHA-256, giải nén, in phiên bản vừa cài,
    `occ maintenance:install`, trusted domain, cron, firewall, SELinux.
 6. **External storage**: bật sẵn `files_external`; nếu có đủ biến `NEXTCLOUD_S3_*`
    thì gắn bucket S3-compatible ngay (mặc định bật).
@@ -705,6 +706,10 @@ Lưu ý:
 - Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.
+- Bước tải in `Phiên bản Nextcloud mới nhất: X` và `Đã cài Nextcloud X`; tổng kết
+  ghi `Nextcloud : X (mới nhất)` nếu trùng, ngược lại `(mới nhất: Y)`. Nguồn bản
+  mới nhất là danh sách `download.nextcloud.com/server/releases/`; nếu không đọc
+  được, script vẫn cài bình thường và chỉ in phiên bản thực tế từ `version.php`.
 - Mặc định chỉ HTTP. Cần HTTPS thì dùng reverse proxy hoặc certbot.
 - Khi dùng cổng khác 80, script tự đặt `overwritehost` = `<IP>:<cổng>` để
   Nextcloud giữ nguyên cổng trong URL tuyệt đối (Location, link trong mail).

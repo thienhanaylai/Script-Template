@@ -98,6 +98,7 @@ LAST_STEP="Khởi tạo"
 LAST_ERROR=""
 SERVER_IP=""
 NC_VERSION=""
+NC_LATEST=""
 PHP_VERSION=""
 PHP_VER=""
 PHP_PREFIX=""
@@ -741,13 +742,42 @@ FLUSH PRIVILEGES;"
 }
 
 # ===== 9. Tải và cài Nextcloud =====
+# Đọc phiên bản từ version.php của bản đã giải nén/cài.
+nextcloud_version_from_dir() {
+  local file="$1/version.php" ver=""
+  [[ -r "$file" ]] || return 1
+  ver="$(sed -n "s/.*OC_VersionString[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$file" |
+    head -n 1)"
+  [[ -n "$ver" ]] || return 1
+  printf '%s' "$ver"
+}
+
+# Phiên bản mới nhất trên download.nextcloud.com (bỏ qua bản rc/beta).
+fetch_latest_nextcloud_version() {
+  local listing
+  listing="$(curl -fsSL --max-time 20 \
+    https://download.nextcloud.com/server/releases/ 2>/dev/null || true)"
+  [[ -n "$listing" ]] || return 1
+  printf '%s' "$listing" |
+    grep -o 'nextcloud-[0-9][0-9.]*\.tar\.bz2' |
+    sed -e 's/^nextcloud-//' -e 's/\.tar\.bz2$//' |
+    sort -V | tail -n 1
+}
+
 download_nextcloud() {
-  local archive latest_sha actual_sha
+  local archive latest_sha actual_sha installed=""
   if [[ -f "$NC_DIR/config/config.php" ]]; then
     log "INFO" "Đã có $NC_DIR/config/config.php; bỏ qua tải Nextcloud."
     return 0
   fi
   archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+
+  NC_LATEST="$(fetch_latest_nextcloud_version 2>/dev/null || true)"
+  if [[ -n "$NC_LATEST" ]]; then
+    log "INFO" "Phiên bản Nextcloud mới nhất trên download.nextcloud.com: $NC_LATEST."
+  else
+    log "WARN" "Không đọc được danh sách phiên bản; sẽ báo theo version.php sau khi giải nén."
+  fi
 
   log "INFO" "Tải Nextcloud latest từ download.nextcloud.com."
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
@@ -780,6 +810,13 @@ download_nextcloud() {
       die "Không giải nén được Nextcloud."
     }
   rm -f "$archive"
+
+  if installed="$(nextcloud_version_from_dir "$NC_DIR")"; then
+    log "INFO" "Đã giải nén Nextcloud $installed."
+    if [[ -n "$NC_LATEST" && "$installed" != "$NC_LATEST" ]]; then
+      log "WARN" "Bản tải về ($installed) khác bản mới nhất ghi nhận ($NC_LATEST)."
+    fi
+  fi
 
   as_root chown -R "$WEB_USER:$WEB_USER" "$NC_DIR"
   as_root chmod -R u+rwX,go-rwx "$NC_DIR"
@@ -868,7 +905,7 @@ EOF
 
 # ===== 11. Cài Nextcloud bằng occ =====
 install_nextcloud() {
-  local out
+  local out ver
   if [[ -f "$NC_DIR/config/config.php" ]]; then
     log "INFO" "Đã có config.php; bỏ qua bước cài Nextcloud."
     return 0
@@ -884,6 +921,14 @@ install_nextcloud() {
     --admin-pass "$ADMIN_PASS" \
     --data-dir "$NC_DATA" 2>&1)"; then
     die "occ maintenance:install thất bại: ${out:-không có output}"
+  fi
+
+  if ver="$(nextcloud_version_from_dir "$NC_DIR")"; then
+    if [[ -n "$NC_LATEST" && "$ver" == "$NC_LATEST" ]]; then
+      log "INFO" "Đã cài Nextcloud $ver (đúng bản mới nhất)."
+    else
+      log "INFO" "Đã cài Nextcloud $ver."
+    fi
   fi
 }
 
@@ -1195,7 +1240,7 @@ verify_nextcloud() {
 
 # ===== 15. Tổng kết =====
 print_summary() {
-  local code="$1" status item
+  local code="$1" status item nc_note=""
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
   printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (LEMP) ==========='
@@ -1206,7 +1251,14 @@ print_summary() {
   printf 'Database   : %s\n' "${DB_VERSION:-chưa xác định}"
   printf 'Redis      : %s\n' "${REDIS_VERSION:-chưa xác định}"
   [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
-  printf 'Nextcloud  : %s\n' "${NC_VERSION:-chưa xác định}"
+  if [[ -n "$NC_VERSION" && -n "$NC_LATEST" ]]; then
+    if [[ "$NC_VERSION" == "$NC_LATEST" ]]; then
+      nc_note=" (mới nhất)"
+    else
+      nc_note=" (mới nhất: $NC_LATEST)"
+    fi
+  fi
+  printf 'Nextcloud  : %s%s\n' "${NC_VERSION:-chưa xác định}" "$nc_note"
   printf 'Thư mục    : %s\n' "$NC_DIR"
   printf 'Dữ liệu    : %s\n' "$NC_DATA"
   [[ -z "$S3_STATUS" ]] || printf 'S3 External: %s\n' "$S3_STATUS"
@@ -1276,6 +1328,7 @@ write_credentials() {
       [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
       printf '\nHTTP port  : %s\n' "$NC_HTTP_PORT"
       printf 'Stack      : LEMP (nginx + php-fpm + mariadb)\n'
+      printf 'Nextcloud  : %s\n' "${NC_VERSION:-chưa xác định}"
       [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
       printf 'Admin user : %s\n' "$ADMIN_USER"
       printf 'Admin pass : %s\n' "$ADMIN_PASS"
