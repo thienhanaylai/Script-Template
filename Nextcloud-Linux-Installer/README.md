@@ -21,6 +21,8 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
 - [Cài bằng LEMP (Ubuntu/Debian/CentOS/AlmaLinux)](#cai-lemp)
   - [Gắn S3 làm External storage](#s3-external-lemp)
+- [Cài LEMP với S3 Primary Storage](#cai-lemp-s3)
+  - [Biến môi trường S3 Primary](#bien-s3-primary-lemp)
 - [Script `install-nextcloud-lemp.sh` làm gì](#script-lemp)
 - [Sơ đồ quy trình cài đặt](#so-do-quy-trinh)
 - [Script `install-nextcloud.sh` làm gì](#script-external)
@@ -53,10 +55,12 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 | `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
 | `install-nextcloud-lemp.sh` | **LEMP, local** | Local: `/var/www/nextcloud/data` | Không dùng snap; Nginx + PHP-FPM + MariaDB + Redis; bật sẵn S3 External |
+| `install-nextcloud-lemp-s3.sh` | **LEMP, S3 Primary** | S3 | Không dùng snap; ghi `objectstore` vào `config.php` trước `occ maintenance:install` |
 
-> `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
-> hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả dữ liệu của
-> ứng dụng khác, file backup hoặc instance Nextcloud khác.
+> `install-nextcloud-s3.sh` và `install-nextcloud-lemp-s3.sh` chỉ dùng cho
+> **instance mới** và **bucket S3 mới, hoàn toàn trống**. Không dùng bucket đã có
+> bất kỳ file nào, kể cả dữ liệu của ứng dụng khác, file backup hoặc instance
+> Nextcloud khác.
 
 <a id="so-sanh-phuong-an"></a>
 
@@ -731,6 +735,125 @@ Lưu ý:
   chặn, kiểm tra `audit2allow`/`/var/log/audit/audit.log`.
 - Nên chạy thử trên từng VM (Ubuntu, Debian, CentOS, Alma) trước khi dùng thật;
   bản LEMP này mới hơn bộ Snap và cần kiểm thử thực tế.
+
+<a id="cai-lemp-s3"></a>
+
+## Cài LEMP với S3 Primary Storage
+
+`install-nextcloud-lemp-s3.sh` dùng **cùng stack LEMP** (Nginx + PHP-FPM +
+MariaDB + Redis) nhưng đặt S3 làm **primary storage**: script ghi khối
+`objectstore` vào `config/config.php` **trước** khi chạy `occ maintenance:install`,
+nên toàn bộ file của người dùng nằm trên bucket ngay từ đầu.
+
+```bash
+export NEXTCLOUD_S3_BUCKET='my-bucket'
+export NEXTCLOUD_S3_ACCESS_KEY='AKIA...'
+export NEXTCLOUD_S3_SECRET_KEY='...'
+export NEXTCLOUD_S3_HOSTNAME='s3.ap-southeast-1.amazonaws.com'
+export NEXTCLOUD_S3_REGION='ap-southeast-1'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp-s3.sh | bash
+```
+
+MinIO/Ceph (HTTP, path-style):
+
+```bash
+export NEXTCLOUD_S3_BUCKET='nextcloud'
+export NEXTCLOUD_S3_ACCESS_KEY='minioadmin'
+export NEXTCLOUD_S3_SECRET_KEY='minioadmin'
+export NEXTCLOUD_S3_HOSTNAME='minio.example.com'
+export NEXTCLOUD_S3_PORT='9000'
+export NEXTCLOUD_S3_USE_SSL='0'
+export NEXTCLOUD_S3_PATH_STYLE='1'
+export NEXTCLOUD_S3_REGION='us-east-1'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp-s3.sh | bash
+```
+
+> Chỉ dùng cho **instance mới** và **bucket S3 trống hoàn toàn**. Không dùng
+> bucket đã có dữ liệu của Nextcloud/ứng dụng khác. Không có chức năng chuyển
+> instance LEMP đang chạy từ local sang S3 Primary.
+
+### Biến môi trường S3 Primary
+
+<a id="bien-s3-primary-lemp"></a>
+
+| Biến | Bắt buộc | Mặc định | Ý nghĩa |
+|---|---|---|---|
+| `NEXTCLOUD_S3_BUCKET` | có | — | Tên bucket (chữ, số, `.`, `_`, `-`) |
+| `NEXTCLOUD_S3_ACCESS_KEY` | có | — | Access key (nhận thêm `NEXTCLOUD_S3_KEY`) |
+| `NEXTCLOUD_S3_SECRET_KEY` | có | — | Secret key (nhận thêm `NEXTCLOUD_S3_SECRET`) |
+| `NEXTCLOUD_S3_HOSTNAME` | không | `s3.amazonaws.com` | Endpoint, **không** kèm `https://` (nhận thêm `NEXTCLOUD_S3_ENDPOINT`) |
+| `NEXTCLOUD_S3_REGION` | không | `eu-west-1` | Region của bucket |
+| `NEXTCLOUD_S3_PORT` | không | theo `USE_SSL` | Cổng endpoint |
+| `NEXTCLOUD_S3_USE_SSL` | không | `true` | `0/false` nếu endpoint chỉ HTTP |
+| `NEXTCLOUD_S3_PATH_STYLE` | không | `false` | `1/true` cho MinIO, Ceph và phần lớn S3 self-host |
+| `NEXTCLOUD_S3_AUTOCREATE` | không | `true` | Cho Nextcloud tự tạo bucket nếu chưa có |
+| `NEXTCLOUD_S3_SIGNATURE` | không | `v4` | `v2` cho storage cũ chỉ hỗ trợ signature v2 |
+
+Các biến LEMP khác (`NEXTCLOUD_ADMIN_USER`, `NEXTCLOUD_ADMIN_PASS`,
+`NEXTCLOUD_HTTP_PORT`, `NEXTCLOUD_LEMP_DIR`, `NEXTCLOUD_LEMP_DB_*`) dùng giống
+[bản LEMP local](#cai-lemp).
+
+### Script làm gì khác bản local
+
+Thêm một bước **“Tạo config S3 Primary”** giữa bước Nginx và bước cài Nextcloud:
+
+1. Kiểm tra `config/config.php` chưa tồn tại (không ghi đè instance đang chạy).
+2. Tạo `config/config.php` tối thiểu với `instanceid`, `passwordsalt`, `secret`,
+   `trusted_domains`, `datadirectory` và khối `objectstore`:
+
+```php
+'objectstore' => [
+    'class' => '\\OC\\Files\\ObjectStore\\S3',
+    'arguments' => [
+        'bucket' => 'my-bucket',
+        'key' => '...',
+        'secret' => '...',
+        'hostname' => 's3.ap-southeast-1.amazonaws.com',
+        'region' => 'ap-southeast-1',
+        'use_ssl' => true,
+        'use_path_style' => false,
+        'autocreate' => true,
+        'verify_bucket_exists' => true,
+        'request_checksum_calculation' => 'when_required',
+        'response_checksum_validation' => 'when_required',
+    ],
+],
+```
+
+3. `php -l` kiểm tra cú pháp, đặt chủ sở hữu web user, quyền `0640`.
+4. Chạy `occ maintenance:install` như bản local, sau đó xác minh lại
+   `objectstore.class` và `bucket` bằng cách include `config.php` — lệch thì dừng
+   ngay kèm output.
+
+Lúc kết thúc, tổng kết in `S3 Primary : bucket <tên> @ <endpoint> (region ...)`
+và credentials file (`~/nextcloud-credentials.txt`, quyền `600`) có thêm bucket,
+access key, secret key. Secret không in ra màn hình.
+
+### Kiểm tra sau khi cài
+
+```bash
+sudo -u www-data php /var/www/nextcloud/occ status
+sudo -u www-data php /var/www/nextcloud/occ config:system:get objectstore
+```
+
+Nếu dữ liệu không lên bucket, kiểm tra:
+
+```bash
+sudo -u www-data php /var/www/nextcloud/occ files:scan admin
+sudo tail -n 100 /var/www/nextcloud/data/nextcloud.log
+```
+
+Lưu ý:
+
+- Bucket phải trống; script không dọn dữ liệu cũ trong bucket.
+- `NEXTCLOUD_S3_REGION` nên đặt đúng; Nextcloud mặc định `eu-west-1` nếu bỏ trống.
+- Với MinIO/Ceph thường phải bật `NEXTCLOUD_S3_PATH_STYLE=1`, nếu không sẽ lỗi
+  `SignatureDoesNotMatch` hoặc `NoSuchBucket`.
+- Script **không** gắn S3 External; nếu vẫn muốn mount thêm bucket khác, cài xong
+  rồi bật `files_external` và tạo mount như bản local.
+- Gỡ bằng `uninstall-nextcloud-lemp.sh` vẫn chạy được (export DB + `config.php`),
+  nhưng **dữ liệu file nằm trên bucket** nên phải backup bucket riêng; export
+  không chứa object S3.
 
 <a id="script-lemp"></a>
 
