@@ -1115,8 +1115,8 @@ configure_external_storage() {
 
   if [[ -z "$S3_BUCKET$S3_ENDPOINT$S3_KEY$S3_SECRET" ]]; then
     # Người dùng chủ động không cấu hình S3: chỉ cần bật External storage.
-    S3_STATUS="đã bật; chưa cấu hình S3"
-    log "INFO" "External storage đã bật; chưa cấu hình S3 (không truyền NEXTCLOUD_S3_*)."
+    S3_STATUS="đã bật, chưa cấu hình S3"
+    log "INFO" "External storage đã bật, chưa cấu hình S3 (không truyền NEXTCLOUD_S3_*)."
     return 0
   fi
 
