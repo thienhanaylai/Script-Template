@@ -87,6 +87,7 @@ S3_SECRET="${NEXTCLOUD_S3_SECRET:-}"
 S3_USE_SSL="${NEXTCLOUD_S3_USE_SSL:-1}"
 S3_PATH_STYLE="${NEXTCLOUD_S3_PATH_STYLE:-0}"
 S3_STATUS=""
+CACHE_STATUS=""
 MIN_FREE_MB=2048
 WARN_MEMORY_MB=1024
 RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
@@ -414,6 +415,28 @@ apt_try() {
     log "WARN" "Không cài được gói tùy chọn: $*"
 }
 
+# Cài gói đầu tiên còn tồn tại trong danh sách (tránh hỏng cả lô khi thiếu 1 gói).
+apt_install_first() {
+  local pkg
+  for pkg in "$@"; do
+    [[ -n "$pkg" ]] || continue
+    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Module PHP tùy chọn: thử tên theo prefix repo, theo phiên bản đang chạy, rồi tên chung.
+install_php_modules() {
+  local ext ver
+  ver="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
+  for ext in opcache bz2 redis apcu; do
+    apt_install_first "${PHP_PREFIX}${ext}" "${ver:+php${ver}-${ext}}" "php-${ext}" ||
+      log "WARN" "Không cài được module PHP tùy chọn: ${ext}."
+  done
+}
+
 dnf_try() {
   if command -v dnf >/dev/null 2>&1; then
     as_root dnf install -y "$@" >/dev/null 2>&1 ||
@@ -505,16 +528,15 @@ install_stack() {
           "${PHP_PREFIX}mbstring" "${PHP_PREFIX}xml" "${PHP_PREFIX}curl" \
           "${PHP_PREFIX}gd" "${PHP_PREFIX}zip" "${PHP_PREFIX}intl" \
           "${PHP_PREFIX}bcmath" "${PHP_PREFIX}gmp"
-        apt_try "${PHP_PREFIX}opcache" "${PHP_PREFIX}bz2" "${PHP_PREFIX}redis" "${PHP_PREFIX}apcu"
       else
         apt_install nginx mariadb-server redis-server cron curl tar bzip2 unzip \
           php-cli php-fpm php-mysql php-mbstring php-xml php-curl php-gd \
           php-zip php-intl php-bcmath php-gmp
-        apt_try php-opcache php-bz2 php-redis php-apcu
       fi
       WEB_USER="www-data"
       # Lấy phiên bản PHP thực tế để dùng đúng đường dẫn cấu hình/socket.
       PHP_VER="$(php -r 'echo PHP_VERSION;' 2>/dev/null | cut -d. -f1,2 || true)"
+      install_php_modules
       ;;
     rhel)
       # MariaDB 10.11 từ module nếu có (EL9 mặc định 10.5).
@@ -528,7 +550,9 @@ install_stack() {
         log "WARN" "Không cài được Redis/valkey; Nextcloud vẫn chạy nhưng chậm hơn."
       dnf_install php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd \
         php-zip php-intl php-bcmath php-gmp php-process php-opcache
-      dnf_try php-pecl-redis php-pecl-apcu
+      for ext in php-pecl-redis php-pecl-apcu; do
+        dnf_try "$ext"
+      done
       PHP_VER=""
       PHP_FPM_SOCK="/run/php-fpm/www.sock"
       WEB_USER="nginx"
@@ -825,6 +849,53 @@ occ() {
   as_web_user php "$NC_DIR/occ" "$@"
 }
 
+php_module_loaded() {
+  as_web_user php -m 2>/dev/null | grep -qi "^$1$"
+}
+
+redis_service_active() {
+  local svc
+  for svc in redis valkey redis-server; do
+    if as_root systemctl is-active --quiet "$svc" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Bật APCu + Redis cho Nextcloud khi extension/dịch vụ có sẵn.
+configure_memcache() {
+  local -a parts=()
+  CACHE_STATUS=""
+
+  if php_module_loaded apcu; then
+    if occ config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null; then
+      parts+=("APCu")
+    else
+      log "WARN" "Không đặt được memcache.local."
+    fi
+  fi
+
+  if php_module_loaded redis && redis_service_active; then
+    occ config:system:set memcache.distributed --value='\OC\Memcache\Redis' >/dev/null ||
+      log "WARN" "Không đặt được memcache.distributed."
+    occ config:system:set memcache.locking --value='\OC\Memcache\Redis' >/dev/null ||
+      log "WARN" "Không đặt được memcache.locking."
+    occ config:system:set redis host --value=127.0.0.1 >/dev/null ||
+      log "WARN" "Không đặt được redis host."
+    occ config:system:set redis port --type=integer --value=6379 >/dev/null ||
+      log "WARN" "Không đặt được redis port."
+    parts+=("Redis")
+  else
+    log "WARN" "Thiếu extension redis hoặc Redis không chạy; dùng file locking mặc định."
+  fi
+
+  if ((${#parts[@]} > 0)); then
+    CACHE_STATUS="$(IFS=', '; printf '%s' "${parts[*]}")"
+    log "INFO" "Đã bật cache cho Nextcloud: $CACHE_STATUS."
+  fi
+}
+
 configure_nextcloud() {
   local url
   SERVER_IP="$(detect_ip 2>/dev/null || true)"
@@ -849,6 +920,7 @@ configure_nextcloud() {
   else
     occ config:system:delete overwritehost >/dev/null 2>&1 || true
   fi
+  configure_memcache
   occ background:cron >/dev/null || log "WARN" "Không đặt được background job mode cron."
   occ config:system:set maintenance_window_start --type=integer --value=1 >/dev/null || true
 
@@ -1036,6 +1108,7 @@ print_summary() {
   printf 'PHP        : %s\n' "${PHP_VERSION:-chưa xác định}"
   printf 'Database   : %s\n' "${DB_VERSION:-chưa xác định}"
   printf 'Redis      : %s\n' "${REDIS_VERSION:-chưa xác định}"
+  [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
   printf 'Nextcloud  : %s\n' "${NC_VERSION:-chưa xác định}"
   printf 'Thư mục    : %s\n' "$NC_DIR"
   printf 'Dữ liệu    : %s\n' "$NC_DATA"
@@ -1106,6 +1179,7 @@ write_credentials() {
       [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
       printf '\nHTTP port  : %s\n' "$NC_HTTP_PORT"
       printf 'Stack      : LEMP (nginx + php-fpm + mariadb)\n'
+      [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
       printf 'Admin user : %s\n' "$ADMIN_USER"
       printf 'Admin pass : %s\n' "$ADMIN_PASS"
       printf 'DB name    : %s\n' "$NC_DB_NAME"

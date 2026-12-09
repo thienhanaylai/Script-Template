@@ -575,7 +575,8 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
    AlmaLinux, Rocky; kiểm tra systemd, kiến trúc, RAM, dung lượng, cổng.
 2. **PHP**: cần 8.3–8.5. Nếu distro cũ hơn, tự thêm repo.
 3. **Database**: MariaDB; EL9 dùng module 10.11 nếu có.
-4. **Nginx + PHP-FPM + Redis**: cài, bật service, cấu hình PHP.
+4. **Nginx + PHP-FPM + Redis**: cài, bật service, cấu hình PHP; bật APCu +
+   Redis cache cho Nextcloud khi có extension và dịch vụ đang chạy.
 5. **Nextcloud**: tải `latest.tar.bz2`, xác minh SHA-256, giải nén,
    `occ maintenance:install`, trusted domain, cron, firewall, SELinux.
 6. **External storage**: bật sẵn `files_external`; nếu có đủ biến `NEXTCLOUD_S3_*`
@@ -694,6 +695,8 @@ Lưu ý:
 
 - Dữ liệu chính vẫn là **local storage**; S3 chỉ gắn dạng External storage,
   chưa hỗ trợ S3 Primary như bộ Snap.
+- Script tự bật `memcache.local` = APCu và `memcache.distributed`/`memcache.locking`
+  = Redis khi có extension + service đang chạy; thiếu thì vẫn cài được nhưng chậm hơn.
 - Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.
