@@ -20,6 +20,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
   - [Cách 2 — cài hoàn toàn tự động](#cai-s3-primary-cach-2)
   - [Cách 3 — cấu hình sau](#cai-s3-primary-cach-3)
 - [Cài bằng LEMP (Ubuntu/Debian/CentOS/AlmaLinux)](#cai-lemp)
+  - [Gắn S3 làm External storage](#s3-external-lemp)
 - [Sơ đồ quy trình cài đặt](#so-do-quy-trinh)
 - [Script `install-nextcloud.sh` làm gì](#script-external)
 - [Kết quả của `install-nextcloud.sh`](#ket-qua-external)
@@ -50,7 +51,7 @@ thức. Có hai kiểu lưu trữ S3 riêng biệt; hãy chọn đúng file bên
 |---|---|---|---|
 | `install-nextcloud.sh` | **S3 External Storage** (tùy chọn) | Local: `/var/snap/nextcloud/common/nextcloud/data` | S3 xuất hiện như một mount ngoài, qua app `files_external` |
 | `install-nextcloud-s3.sh` | **S3 Primary Storage** | S3 | S3 được ghi vào `objectstore` trước khi tạo admin; không phải mount ngoài |
-| `install-nextcloud-lemp.sh` | **LEMP, local** | Local: `/var/www/nextcloud/data` | Không dùng snap; Nginx + PHP-FPM + MariaDB + Redis |
+| `install-nextcloud-lemp.sh` | **LEMP, local** | Local: `/var/www/nextcloud/data` | Không dùng snap; Nginx + PHP-FPM + MariaDB + Redis; bật sẵn S3 External |
 
 > `install-nextcloud-s3.sh` chỉ dùng cho **instance mới** và **bucket S3 mới,
 > hoàn toàn trống**. Không dùng bucket đã có bất kỳ file nào, kể cả dữ liệu của
@@ -550,6 +551,8 @@ flowchart TD
 
 `install-nextcloud-lemp.sh` không dùng Snap. Script cài trực tiếp từ tarball
 chính thức với **Nginx + PHP-FPM + MariaDB + Redis**, dùng được trên cả 4 OS.
+External storage (S3-compatible) được bật sẵn — xem
+[Gắn S3 làm External storage](#s3-external-lemp).
 
 ```bash
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
@@ -575,7 +578,9 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 4. **Nginx + PHP-FPM + Redis**: cài, bật service, cấu hình PHP.
 5. **Nextcloud**: tải `latest.tar.bz2`, xác minh SHA-256, giải nén,
    `occ maintenance:install`, trusted domain, cron, firewall, SELinux.
-6. **Tổng kết**: phiên bản OS, Nginx, PHP, MariaDB, Redis, Nextcloud.
+6. **External storage**: bật sẵn `files_external`; nếu có đủ biến `NEXTCLOUD_S3_*`
+   thì gắn bucket S3-compatible ngay (mặc định bật).
+7. **Tổng kết**: phiên bản OS, Nginx, PHP, MariaDB, Redis, Nextcloud, trạng thái S3.
 
 ### Repo PHP theo OS
 
@@ -602,6 +607,16 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 | `NEXTCLOUD_LEMP_DB_NAME` | `nextcloud` | Tên database |
 | `NEXTCLOUD_LEMP_DB_USER` | `nextcloud` | User database |
 | `NEXTCLOUD_LEMP_DB_PASS` | ngẫu nhiên | Mật khẩu database |
+| `NEXTCLOUD_S3_EXTERNAL` | `1` | `0` để tắt External storage |
+| `NEXTCLOUD_S3_MOUNT` | `S3` | Tên mount point trong Files |
+| `NEXTCLOUD_S3_BUCKET` | — | Tên bucket |
+| `NEXTCLOUD_S3_ENDPOINT` | — | Hostname endpoint, không kèm `https://` |
+| `NEXTCLOUD_S3_PORT` | `443`/`80` | Cổng endpoint (theo `USE_SSL`) |
+| `NEXTCLOUD_S3_REGION` | — | Region, AWS bắt buộc (vd `ap-southeast-1`) |
+| `NEXTCLOUD_S3_KEY` | — | Access key |
+| `NEXTCLOUD_S3_SECRET` | — | Secret key |
+| `NEXTCLOUD_S3_USE_SSL` | `1` | `0` nếu endpoint chỉ HTTP |
+| `NEXTCLOUD_S3_PATH_STYLE` | `0` | `1` cho MinIO/Ceph và phần lớn S3 self-host |
 
 Ví dụ chọn cổng và mật khẩu:
 
@@ -611,9 +626,74 @@ export NEXTCLOUD_ADMIN_PASS='MatKhauManh123'
 curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
 ```
 
+<a id="s3-external-lemp"></a>
+
+### Gắn S3 làm External storage
+
+`files_external` được **bật mặc định**. Nếu không truyền biến `NEXTCLOUD_S3_*`,
+Nextcloud vẫn cài bình thường và bạn gắn bucket sau trong
+**Settings → External storages** (hoặc bằng `occ files_external:create`).
+
+Khi truyền đủ `BUCKET`, `ENDPOINT`, `KEY`, `SECRET`, script tạo mount ngay:
+
+```bash
+export NEXTCLOUD_S3_BUCKET='my-bucket'
+export NEXTCLOUD_S3_ENDPOINT='s3.ap-southeast-1.amazonaws.com'
+export NEXTCLOUD_S3_REGION='ap-southeast-1'
+export NEXTCLOUD_S3_KEY='AKIA...'
+export NEXTCLOUD_S3_SECRET='...'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
+```
+
+MinIO/Ceph (HTTP, path-style):
+
+```bash
+export NEXTCLOUD_S3_BUCKET='nextcloud'
+export NEXTCLOUD_S3_ENDPOINT='minio.example.com'
+export NEXTCLOUD_S3_PORT='9000'
+export NEXTCLOUD_S3_USE_SSL='0'
+export NEXTCLOUD_S3_PATH_STYLE='1'
+export NEXTCLOUD_S3_KEY='minioadmin'
+export NEXTCLOUD_S3_SECRET='minioadmin'
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
+```
+
+Lệnh `occ` mà script chạy (tương đương nếu làm tay):
+
+```bash
+sudo -u www-data php /var/www/nextcloud/occ files_external:create S3 \
+  amazons3 amazons3::accesskey \
+  --config bucket=my-bucket \
+  --config hostname=s3.ap-southeast-1.amazonaws.com \
+  --config port=443 \
+  --config region=ap-southeast-1 \
+  --config use_ssl=true \
+  --config use_path_style=false \
+  --config key=AKIA... \
+  --config secret=...
+```
+
+Kiểm tra sau khi cài:
+
+```bash
+sudo -u www-data php /var/www/nextcloud/occ files_external:list
+```
+
+Lưu ý:
+
+- Đây là **External storage**: dữ liệu chính (tài khoản, cache, app data) vẫn nằm
+  ở `/var/www/nextcloud/data`; bucket chỉ là thư mục gắn thêm tại `/S3`.
+- Script chỉ dùng cho cài mới. Muốn đổi bucket sau khi cài, sửa trong GUI hoặc
+  `occ files_external:config <id> ...`.
+- Access key/secret được lưu trong database Nextcloud và trong
+  `~/nextcloud-credentials.txt` (quyền `600`); không in ra màn hình tổng kết.
+- Endpoint phải truy cập được từ server; kiểm tra nhanh bằng
+  `curl -I https://<endpoint>` trước khi cài.
+
 ### Lưu ý
 
-- Bản này **chỉ local storage**; chưa hỗ trợ S3 Primary/External như bộ Snap.
+- Dữ liệu chính vẫn là **local storage**; S3 chỉ gắn dạng External storage,
+  chưa hỗ trợ S3 Primary như bộ Snap.
 - Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.

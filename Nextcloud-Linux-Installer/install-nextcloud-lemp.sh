@@ -6,7 +6,9 @@
 # Khác với install-nextcloud.sh (Snap):
 #   - Không dùng snap; cài trực tiếp từ tarball chính thức của Nextcloud.
 #   - Kiểm tra OS, PHP, DB, Nginx; tự thêm repo PHP khi distro quá cũ.
-#   - Chỉ hỗ trợ local storage (chưa có S3 Primary trong bản này).
+#   - Bật sẵn External storage (files_external); gắn được S3-compatible
+#     qua biến môi trường. Dữ liệu chính vẫn nằm ở local storage.
+#   - Không hỗ trợ S3 Primary trong bản này.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
@@ -73,6 +75,18 @@ NC_DB_PASS="${NEXTCLOUD_LEMP_DB_PASS:-}"
 NC_HTTP_PORT=""
 REQUESTED_HTTP_PORT="${NEXTCLOUD_HTTP_PORT:-}"
 RANDOM_HTTP_PORT="${NEXTCLOUD_RANDOM_PORT:-1}"
+# S3 External (files_external) bật mặc định; không ảnh hưởng dữ liệu chính.
+S3_ENABLED="${NEXTCLOUD_S3_EXTERNAL:-1}"
+S3_MOUNT="${NEXTCLOUD_S3_MOUNT:-S3}"
+S3_BUCKET="${NEXTCLOUD_S3_BUCKET:-}"
+S3_ENDPOINT="${NEXTCLOUD_S3_ENDPOINT:-}"
+S3_PORT="${NEXTCLOUD_S3_PORT:-}"
+S3_REGION="${NEXTCLOUD_S3_REGION:-}"
+S3_KEY="${NEXTCLOUD_S3_KEY:-}"
+S3_SECRET="${NEXTCLOUD_S3_SECRET:-}"
+S3_USE_SSL="${NEXTCLOUD_S3_USE_SSL:-1}"
+S3_PATH_STYLE="${NEXTCLOUD_S3_PATH_STYLE:-0}"
+S3_STATUS=""
 MIN_FREE_MB=2048
 WARN_MEMORY_MB=1024
 RESERVED_PORTS="80 443 1080 1433 1521 2049 2181 2375 2376 2379 2380 3000 3128 3306 3389 4369 5000 5432 5601 5672 5900 5984 6379 6443 7000 7199 8000 8008 8080 8081 8086 8088 8090 8161 8443 8500 8888 9000 9042 9090 9091 9092 9200 9300 9418 9443 10000 11211 15672 18789 19001 25565 27017 27018 27019 28015 28016 28017 28018 28019 29015 30000 32400 33060 50000 50070 50075 50090 50470 61613 61614 61616 61617"
@@ -109,6 +123,15 @@ die() {
   [[ -n "$LAST_ERROR" ]] || LAST_ERROR="$*"
   log "ERROR" "$*"
   exit 1
+}
+
+# Chuẩn hoá giá trị boolean từ biến môi trường.
+bool_word() {
+  case "${1,,}" in
+    1 | true | yes | on) printf 'true' ;;
+    0 | false | no | off | '') printf 'false' ;;
+    *) die "Giá trị boolean không hợp lệ: $1 (dùng 0/1 hoặc true/false)." ;;
+  esac
 }
 
 init_logging() {
@@ -296,6 +319,26 @@ check_space() {
   log "INFO" "${label}: còn khoảng ${mb} MB."
 }
 
+# ===== 5. Kiểm tra môi trường =====
+validate_s3_settings() {
+  [[ "$S3_ENABLED" == "0" || "$S3_ENABLED" == "1" ]] ||
+    die "NEXTCLOUD_S3_EXTERNAL phải là 0 hoặc 1 (nhận: $S3_ENABLED)."
+  [[ "$S3_ENABLED" == "1" ]] || return 0
+
+  S3_MOUNT="${S3_MOUNT#/}"
+  [[ "$S3_MOUNT" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] ||
+    die "NEXTCLOUD_S3_MOUNT không hợp lệ: ${S3_MOUNT:-<trống>}."
+  # bool_word die trong command substitution chỉ thoát subshell, nên phải kiểm tra.
+  S3_USE_SSL="$(bool_word "$S3_USE_SSL")" || exit 1
+  S3_PATH_STYLE="$(bool_word "$S3_PATH_STYLE")" || exit 1
+  if [[ -n "$S3_PORT" && ! "$S3_PORT" =~ ^[0-9]+$ ]]; then
+    die "NEXTCLOUD_S3_PORT phải là số: $S3_PORT."
+  fi
+  if [[ -n "$S3_ENDPOINT" && ! "$S3_ENDPOINT" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+    die "NEXTCLOUD_S3_ENDPOINT không hợp lệ: $S3_ENDPOINT."
+  fi
+}
+
 preflight_environment() {
   local arch mem swap total
 
@@ -343,6 +386,8 @@ preflight_environment() {
   if [[ -n "$ADMIN_PASS" && ${#ADMIN_PASS} -lt 8 ]]; then
     die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
   fi
+
+  validate_s3_settings
 
   [[ ! -f "$NC_DIR/config/config.php" ]] ||
     die "Nextcloud đã được cài tại $NC_DIR. Script này chỉ dùng cho cài mới."
@@ -825,7 +870,86 @@ detect_ip() {
   printf '%s' "$ip"
 }
 
-# ===== 12. SELinux và firewall =====
+# ===== 12. External storage (S3) =====
+s3_mount_id() {
+  local json="$1"
+  [[ -n "$json" ]] || return 0
+  # shellcheck disable=SC2016  # $data/$argv là biến PHP, không phải shell
+  printf '%s' "$json" | php -r '
+    $data = json_decode(stream_get_contents(STDIN), true);
+    $want = ltrim($argv[1], "/");
+    foreach (is_array($data) ? $data : [] as $key => $mount) {
+      if (!is_array($mount)) {
+        continue;
+      }
+      $point = ltrim((string)($mount["mount_point"] ?? ""), "/");
+      if ($point === $want) {
+        echo (string)($mount["mount_id"] ?? $key);
+        break;
+      }
+    }
+  ' "$S3_MOUNT"
+}
+
+# Bật files_external mặc định; nếu đủ thông tin S3 thì gắn bucket luôn.
+configure_external_storage() {
+  local out mount_id port create_out
+  local -a args
+
+  if [[ "$S3_ENABLED" == "0" ]]; then
+    S3_STATUS="đã tắt (NEXTCLOUD_S3_EXTERNAL=0)"
+    log "INFO" "Bỏ qua External storage theo cấu hình."
+    return 0
+  fi
+
+  if ! out="$(occ app:enable files_external 2>&1)"; then
+    grep -qi 'already enabled' <<<"$out" ||
+      die "Không bật được ứng dụng files_external: $out"
+  fi
+  log "INFO" "Đã bật ứng dụng files_external (External storage)."
+
+  if [[ -z "$S3_BUCKET" || -z "$S3_ENDPOINT" || -z "$S3_KEY" || -z "$S3_SECRET" ]]; then
+    S3_STATUS="đã bật; chưa gắn bucket (thiếu NEXTCLOUD_S3_BUCKET/ENDPOINT/KEY/SECRET)"
+    log "WARN" "External storage đã bật nhưng thiếu thông tin S3; gắn tay tại Settings → External storages."
+    return 0
+  fi
+
+  port="${S3_PORT:-}"
+  if [[ -z "$port" ]]; then
+    if [[ "$S3_USE_SSL" == "true" ]]; then port=443; else port=80; fi
+  fi
+
+  out="$(occ files_external:list --output=json 2>/dev/null || true)"
+  mount_id="$(s3_mount_id "$out")"
+  if [[ -n "$mount_id" ]]; then
+    log "INFO" "Đã có mount /$S3_MOUNT (id=$mount_id); xoá để tạo lại."
+    occ files_external:delete "$mount_id" --yes >/dev/null 2>&1 ||
+      die "Không xoá được mount cũ /$S3_MOUNT (id=$mount_id)."
+  fi
+
+  args=(files_external:create "$S3_MOUNT" amazons3 amazons3::accesskey
+    --config "bucket=$S3_BUCKET"
+    --config "hostname=$S3_ENDPOINT"
+    --config "port=$port"
+    --config "use_ssl=$S3_USE_SSL"
+    --config "use_path_style=$S3_PATH_STYLE"
+    --config "key=$S3_KEY"
+    --config "secret=$S3_SECRET")
+  [[ -z "$S3_REGION" ]] || args+=(--config "region=$S3_REGION")
+
+  log "INFO" "Gắn S3 bucket $S3_BUCKET tại /$S3_MOUNT (endpoint $S3_ENDPOINT:$port)."
+  if ! create_out="$(occ "${args[@]}" 2>&1)"; then
+    die "Gắn S3 External thất bại: ${create_out:-không có output}"
+  fi
+  log "INFO" "${create_out:-Đã tạo mount /$S3_MOUNT}"
+
+  out="$(occ files_external:list --output=json 2>/dev/null || true)"
+  [[ -n "$(s3_mount_id "$out")" ]] ||
+    die "Không thấy mount /$S3_MOUNT sau khi tạo. Output: ${create_out:-không có}"
+  S3_STATUS="đã gắn bucket $S3_BUCKET tại /$S3_MOUNT"
+}
+
+# ===== 13. SELinux và firewall =====
 configure_selinux() {
   [[ "$OS_FAMILY" == "rhel" ]] || return 0
   command -v getenforce >/dev/null 2>&1 || return 0
@@ -871,7 +995,7 @@ allow_http_firewall() {
   log "INFO" "Không tìm thấy firewall đang bật; bỏ qua bước mở cổng."
 }
 
-# ===== 13. Xác minh và phiên bản =====
+# ===== 14. Xác minh và phiên bản =====
 collect_versions() {
   local out
   out="$(occ status 2>/dev/null || true)"
@@ -900,7 +1024,7 @@ verify_nextcloud() {
   collect_versions
 }
 
-# ===== 14. Tổng kết =====
+# ===== 15. Tổng kết =====
 print_summary() {
   local code="$1" status item
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
@@ -915,6 +1039,7 @@ print_summary() {
   printf 'Nextcloud  : %s\n' "${NC_VERSION:-chưa xác định}"
   printf 'Thư mục    : %s\n' "$NC_DIR"
   printf 'Dữ liệu    : %s\n' "$NC_DATA"
+  [[ -z "$S3_STATUS" ]] || printf 'S3 External: %s\n' "$S3_STATUS"
   if [[ -n "$SERVER_IP" ]]; then
     printf 'Địa chỉ    : http://%s' "$SERVER_IP"
     [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
@@ -967,7 +1092,13 @@ run_step() {
 }
 
 write_credentials() {
-  local file="$HOME/nextcloud-credentials.txt"
+  local file="$HOME/nextcloud-credentials.txt" s3_port=""
+  if [[ "$S3_ENABLED" == "1" && -n "$S3_ENDPOINT" ]]; then
+    s3_port="${S3_PORT:-}"
+    if [[ -z "$s3_port" ]]; then
+      if [[ "$S3_USE_SSL" == "true" ]]; then s3_port=443; else s3_port=80; fi
+    fi
+  fi
   (
     umask 077
     {
@@ -982,6 +1113,16 @@ write_credentials() {
       printf 'DB pass    : %s\n' "$NC_DB_PASS"
       printf 'Web root   : %s\n' "$NC_DIR"
       printf 'Data dir   : %s\n' "$NC_DATA"
+      if [[ -n "$S3_STATUS" ]]; then
+        printf 'S3 External: %s\n' "$S3_STATUS"
+      fi
+      if [[ -n "$s3_port" ]]; then
+        printf 'S3 bucket  : %s\n' "$S3_BUCKET"
+        printf 'S3 endpoint: %s:%s\n' "$S3_ENDPOINT" "$s3_port"
+        printf 'S3 mount   : /%s\n' "$S3_MOUNT"
+        printf 'S3 key     : %s\n' "$S3_KEY"
+        printf 'S3 secret  : %s\n' "$S3_SECRET"
+      fi
       printf 'Created    : %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
     } >"$file"
   ) || die "Không ghi được file thông tin đăng nhập: $file."
@@ -1002,7 +1143,7 @@ on_exit() {
   exit "$code"
 }
 
-# ===== 15. Luồng chính =====
+# ===== 16. Luồng chính =====
 main() {
   [[ -n "${HOME:-}" ]] || {
     printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
@@ -1027,6 +1168,7 @@ main() {
   run_step "Cấu hình Nginx" configure_nginx
   run_step "Cài Nextcloud" install_nextcloud
   run_step "Cấu hình Nextcloud" configure_nextcloud
+  run_step "Bật External storage (S3)" configure_external_storage
   run_step "Cấu hình SELinux" configure_selinux
   run_step "Mở cổng firewall" allow_http_firewall
   run_step "Xác minh Nextcloud" verify_nextcloud
