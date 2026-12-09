@@ -850,7 +850,9 @@ occ() {
 }
 
 php_module_loaded() {
-  as_web_user php -m 2>/dev/null | grep -qi "^$1$"
+  local name="$1"
+  # shellcheck disable=SC2016  # $argv là biến PHP, không phải shell
+  as_web_user php -r 'exit(extension_loaded($argv[1]) ? 0 : 1);' "$name" 2>/dev/null
 }
 
 redis_service_active() {
@@ -863,9 +865,31 @@ redis_service_active() {
   return 1
 }
 
+# Redis có thể chưa sẵn sàng ngay sau khi cài package; thử lại vài lần,
+# đồng thời tự bật service/load extension nếu còn thiếu.
+wait_for_redis() {
+  for _ in 1 2 3; do
+    if php_module_loaded redis && redis_service_active; then
+      return 0
+    fi
+    if ! redis_service_active; then
+      as_root systemctl start redis >/dev/null 2>&1 ||
+        as_root systemctl start valkey >/dev/null 2>&1 ||
+        as_root systemctl start redis-server >/dev/null 2>&1 || true
+    fi
+    if ! php_module_loaded redis && command -v phpenmod >/dev/null 2>&1; then
+      as_root phpenmod -v "$PHP_VER" redis >/dev/null 2>&1 || true
+      as_root systemctl restart "php${PHP_VER}-fpm" >/dev/null 2>&1 || true
+    fi
+    sleep 1
+  done
+  php_module_loaded redis && redis_service_active
+}
+
 # Bật APCu + Redis cho Nextcloud khi extension/dịch vụ có sẵn.
 configure_memcache() {
   local -a parts=()
+  local ext_note svc_note
   CACHE_STATUS=""
 
   if php_module_loaded apcu; then
@@ -876,7 +900,7 @@ configure_memcache() {
     fi
   fi
 
-  if php_module_loaded redis && redis_service_active; then
+  if wait_for_redis; then
     occ config:system:set memcache.distributed --value='\OC\Memcache\Redis' >/dev/null ||
       log "WARN" "Không đặt được memcache.distributed."
     occ config:system:set memcache.locking --value='\OC\Memcache\Redis' >/dev/null ||
@@ -887,7 +911,11 @@ configure_memcache() {
       log "WARN" "Không đặt được redis port."
     parts+=("Redis")
   else
-    log "WARN" "Thiếu extension redis hoặc Redis không chạy; dùng file locking mặc định."
+    ext_note="thiếu"
+    svc_note="tắt"
+    if php_module_loaded redis; then ext_note="có"; fi
+    if redis_service_active; then svc_note="chạy"; fi
+    log "WARN" "Không bật được Redis cache (extension: $ext_note; service: $svc_note); dùng file locking mặc định."
   fi
 
   if ((${#parts[@]} > 0)); then
