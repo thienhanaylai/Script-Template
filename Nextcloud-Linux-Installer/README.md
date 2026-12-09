@@ -682,6 +682,9 @@ sudo -u www-data php /var/www/nextcloud/occ files_external:list
 
 Lưu ý:
 
+- Không truyền biến `NEXTCLOUD_S3_*` nào → chỉ bật `files_external`, log ghi
+  **INFO** (không phải WARN). Truyền thiếu một phần → WARN kèm đúng tên biến
+  còn thiếu, và không tạo mount.
 - Đây là **External storage**: dữ liệu chính (tài khoản, cache, app data) vẫn nằm
   ở `/var/www/nextcloud/data`; bucket chỉ là thư mục gắn thêm tại `/S3`.
 - Script chỉ dùng cho cài mới. Muốn đổi bucket sau khi cài, sửa trong GUI hoặc
@@ -697,6 +700,8 @@ Lưu ý:
   chưa hỗ trợ S3 Primary như bộ Snap.
 - Script tự bật `memcache.local` = APCu và `memcache.distributed`/`memcache.locking`
   = Redis khi có extension + service đang chạy; thiếu thì vẫn cài được nhưng chậm hơn.
+- Module PHP đã có sẵn (ví dụ OPcache built-in trên Ubuntu 26.04) được bỏ qua,
+  không còn cảnh báo "không cài được module" thừa.
 - Gỡ bằng `uninstall-nextcloud-lemp.sh`; xem
   [Gỡ cài đặt LEMP](#go-cai-dat-lemp).
 - Không tự cập nhật Nextcloud; nâng cấp bằng updater/tarball.

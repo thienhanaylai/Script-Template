@@ -427,11 +427,23 @@ apt_install_first() {
   return 1
 }
 
-# Module PHP tùy chọn: thử tên theo prefix repo, theo phiên bản đang chạy, rồi tên chung.
+# Module PHP đã có sẵn? (CLI và FPM dùng chung bộ module trên các distro này)
+php_has_module() {
+  command -v php >/dev/null 2>&1 || return 1
+  # shellcheck disable=SC2016  # $argv là biến PHP, không phải shell
+  php -r 'exit(extension_loaded($argv[1]) ? 0 : 1);' "$1" >/dev/null 2>&1
+}
+
+# Module PHP tùy chọn: bỏ qua khi đã có sẵn (vd OPcache built-in trên Ubuntu 26.04),
+# còn lại thử tên theo prefix repo, theo phiên bản đang chạy, rồi tên gói chung.
 install_php_modules() {
   local ext ver
   ver="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
   for ext in opcache bz2 redis apcu; do
+    if php_has_module "$ext"; then
+      log "INFO" "Module PHP đã có sẵn: ${ext}."
+      continue
+    fi
     apt_install_first "${PHP_PREFIX}${ext}" "${ver:+php${ver}-${ext}}" "php-${ext}" ||
       log "WARN" "Không cài được module PHP tùy chọn: ${ext}."
   done
@@ -550,8 +562,12 @@ install_stack() {
         log "WARN" "Không cài được Redis/valkey; Nextcloud vẫn chạy nhưng chậm hơn."
       dnf_install php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd \
         php-zip php-intl php-bcmath php-gmp php-process php-opcache
-      for ext in php-pecl-redis php-pecl-apcu; do
-        dnf_try "$ext"
+      for ext in redis apcu; do
+        if php_has_module "$ext"; then
+          log "INFO" "Module PHP đã có sẵn: ${ext}."
+          continue
+        fi
+        dnf_try "php-pecl-$ext"
       done
       PHP_VER=""
       PHP_FPM_SOCK="/run/php-fpm/www.sock"
@@ -1008,9 +1024,21 @@ configure_external_storage() {
   fi
   log "INFO" "Đã bật ứng dụng files_external (External storage)."
 
+  if [[ -z "$S3_BUCKET$S3_ENDPOINT$S3_KEY$S3_SECRET" ]]; then
+    # Người dùng chủ động không cấu hình S3: chỉ cần bật External storage.
+    S3_STATUS="đã bật; chưa cấu hình S3"
+    log "INFO" "External storage đã bật; chưa cấu hình S3 (không truyền NEXTCLOUD_S3_*)."
+    return 0
+  fi
+
   if [[ -z "$S3_BUCKET" || -z "$S3_ENDPOINT" || -z "$S3_KEY" || -z "$S3_SECRET" ]]; then
-    S3_STATUS="đã bật; chưa gắn bucket (thiếu NEXTCLOUD_S3_BUCKET/ENDPOINT/KEY/SECRET)"
-    log "WARN" "External storage đã bật nhưng thiếu thông tin S3; gắn tay tại Settings → External storages."
+    local missing=""
+    [[ -n "$S3_BUCKET" ]] || missing+=" NEXTCLOUD_S3_BUCKET"
+    [[ -n "$S3_ENDPOINT" ]] || missing+=" NEXTCLOUD_S3_ENDPOINT"
+    [[ -n "$S3_KEY" ]] || missing+=" NEXTCLOUD_S3_KEY"
+    [[ -n "$S3_SECRET" ]] || missing+=" NEXTCLOUD_S3_SECRET"
+    S3_STATUS="đã bật; thiếu:${missing}"
+    log "WARN" "Thông tin S3 chưa đủ; thiếu:${missing}. Chưa tạo mount, gắn tay tại Settings → External storages."
     return 0
   fi
 
