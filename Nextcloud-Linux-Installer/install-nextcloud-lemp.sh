@@ -322,7 +322,7 @@ check_space() {
   log "INFO" "${label}: còn khoảng ${mb} MB."
 }
 
-# ===== 5. Kiểm tra môi trường =====
+# Kiểm tra cấu hình S3 (biến môi trường)
 validate_s3_settings() {
   [[ "$S3_ENABLED" == "0" || "$S3_ENABLED" == "1" ]] ||
     die "NEXTCLOUD_S3_EXTERNAL phải là 0 hoặc 1 (nhận: $S3_ENABLED)."
