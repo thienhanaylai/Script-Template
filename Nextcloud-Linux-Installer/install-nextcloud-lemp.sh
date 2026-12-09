@@ -111,6 +111,7 @@ OS_VERSION=""
 FIREWALL_NOTE=""
 CRED_FILE=""
 MYSQL_BIN=""
+PHP_SESSION_DIR=""
 STEP_TIMES=()
 
 # ===== 2. Log và lỗi =====
@@ -599,11 +600,13 @@ enable_services() {
 
 # ===== 7. Cấu hình PHP =====
 configure_php() {
-  local ini files=()
+  local ini files=() dir
   if [[ "$OS_FAMILY" != "rhel" ]]; then
     files+=("/etc/php/$PHP_VER/fpm/php.ini" "/etc/php/$PHP_VER/cli/php.ini")
+    PHP_SESSION_DIR="/var/lib/php/sessions"
   else
     files+=("/etc/php.ini" "/etc/php.d/99-nextcloud.ini")
+    PHP_SESSION_DIR="/var/lib/php/session"
   fi
 
   for ini in "${files[@]}"; do
@@ -618,6 +621,12 @@ configure_php() {
       -e 's/^;*\s*max_execution_time\s*=.*/max_execution_time = 3600/' \
       -e 's/^;*\s*max_input_time\s*=.*/max_input_time = 3600/' \
       "$ini"
+  done
+
+  # Ghim session.save_path để không phụ thuộc giá trị mặc định của từng distro.
+  for ini in "${files[@]}"; do
+    as_root sed -i -e '/^[[:space:]]*;*[[:space:]]*session\.save_path[[:space:]]*=/d' "$ini"
+    printf 'session.save_path = %s\n' "$PHP_SESSION_DIR" | as_root tee -a "$ini" >/dev/null
   done
 
   # OPcache và giới hạn upload cho PHP-FPM.
@@ -659,6 +668,32 @@ INI
     fi
     as_root systemctl restart php-fpm >/dev/null 2>&1 || true
   fi
+
+  # php-fpm chạy bằng user web nên thư mục session phải thuộc user đó; nếu không
+  # PHP không lưu được session và đăng nhập lặng lẽ quay lại trang /login.
+  if [[ ! -d "$PHP_SESSION_DIR" ]]; then
+    as_root install -d -m 1733 "$PHP_SESSION_DIR"
+  fi
+  as_root chown -R "$WEB_USER:$WEB_USER" "$PHP_SESSION_DIR"
+  as_root chmod 1733 "$PHP_SESSION_DIR"
+
+  if [[ "$OS_FAMILY" == "rhel" ]]; then
+    for dir in /var/lib/php/opcache /var/lib/php/wsdlcache; do
+      [[ -d "$dir" ]] || continue
+      as_root chown -R "$WEB_USER:$WEB_USER" "$dir" >/dev/null 2>&1 || true
+      as_root chmod 770 "$dir" >/dev/null 2>&1 || true
+    done
+    if command -v getenforce >/dev/null 2>&1 &&
+      [[ "$(getenforce 2>/dev/null || true)" == "Enforcing" ]] &&
+      command -v semanage >/dev/null 2>&1; then
+      as_root semanage fcontext -a -t httpd_sys_rw_content_t "$PHP_SESSION_DIR(/.*)?" \
+        >/dev/null 2>&1 ||
+        as_root semanage fcontext -m -t httpd_sys_rw_content_t "$PHP_SESSION_DIR(/.*)?" \
+          >/dev/null 2>&1 || true
+      as_root restorecon -R "$PHP_SESSION_DIR" >/dev/null 2>&1 || true
+    fi
+  fi
+  log "INFO" "Thư mục session PHP: $PHP_SESSION_DIR (thuộc $WEB_USER)."
 }
 
 collect_php_version() {
@@ -1144,6 +1179,12 @@ verify_nextcloud() {
   out="$(occ status 2>&1)" || die "Không đọc được trạng thái Nextcloud: $out"
   grep -q 'installed: true' <<<"$out" ||
     die "Nextcloud chưa cài xong: $out"
+
+  # Nếu PHP không ghi được session thì CSRF/login hỏng mà không hiện lỗi.
+  if [[ -n "$PHP_SESSION_DIR" ]] &&
+    ! as_web_user test -w "$PHP_SESSION_DIR" >/dev/null 2>&1; then
+    die "Thư mục session PHP không ghi được bởi $WEB_USER: $PHP_SESSION_DIR. Đăng nhập sẽ thất bại; sửa quyền thư mục này."
+  fi
 
   if command -v curl >/dev/null 2>&1; then
     curl -fsS --max-time 10 "http://127.0.0.1:$NC_HTTP_PORT/status.php" >/dev/null ||

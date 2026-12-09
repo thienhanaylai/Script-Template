@@ -712,6 +712,11 @@ Lưu ý:
   `sudo -u www-data php /var/www/nextcloud/occ config:system:delete overwritehost`.
 - Truy cập `/` khi chưa đăng nhập sẽ chuyển sang `/login`; đây là hành vi chuẩn
   của Nextcloud, không phải lỗi cài đặt. Đăng nhập xong `/` mới là trang Files.
+- Đăng nhập xong quay lại `/login` mà **không báo sai mật khẩu** thường do PHP
+  không ghi được session (hay gặp trên EL sau khi PHP-FPM đổi sang user `nginx`).
+  Script tự `chown` thư mục session (`/var/lib/php/session` trên EL,
+  `/var/lib/php/sessions` trên Debian/Ubuntu), đặt `session.save_path` và kiểm
+  tra quyền trước khi kết thúc.
 - Trên EL, script cấu hình SELinux context cho `/var/www/nextcloud`; nếu vẫn bị
   chặn, kiểm tra `audit2allow`/`/var/log/audit/audit.log`.
 - Nên chạy thử trên từng VM (Ubuntu, Debian, CentOS, Alma) trước khi dùng thật;
