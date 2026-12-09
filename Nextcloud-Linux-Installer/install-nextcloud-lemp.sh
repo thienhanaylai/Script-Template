@@ -706,6 +706,7 @@ server {
     server_name _;
 
     root $NC_DIR;
+    index index.php index.html /index.php\$request_uri;
     client_max_body_size $max_body;
 
     access_log /var/log/nginx/nextcloud.access.log;
