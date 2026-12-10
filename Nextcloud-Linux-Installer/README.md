@@ -658,6 +658,15 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 | `NEXTCLOUD_S3_SECRET` | — | Secret key |
 | `NEXTCLOUD_S3_USE_SSL` | `1` | `0` nếu endpoint chỉ HTTP |
 | `NEXTCLOUD_S3_PATH_STYLE` | `0` | `1` cho MinIO/Ceph và phần lớn S3 self-host |
+| `NEXTCLOUD_TARBALL_URL` | — | Ép URL tarball cụ thể, bỏ qua bench mirror |
+| `NEXTCLOUD_MIRRORS` | — | Danh sách URL ứng viên, cách nhau dấu cách |
+| `NEXTCLOUD_MIRROR_TEST` | `1` | `0` để tắt bench, dùng ứng viên đầu tiên |
+
+Script tự đo 2 MB đầu của tarball từ `download.nextcloud.com` và GitHub release
+(`nextcloud-releases/server`), in `Mirror <MB/s>: <url>` cho từng nguồn rồi tải từ
+nguồn nhanh nhất. SHA-256 vẫn đối chiếu với file `.sha256` của mirror đã chọn,
+fallback về server gốc. Bỏ qua bước đo bằng `NEXTCLOUD_MIRROR_TEST=0`, hoặc ép
+một URL bằng `NEXTCLOUD_TARBALL_URL` (ví dụ mirror nội bộ/CDN riêng).
 
 Ví dụ chọn cổng và mật khẩu:
 
