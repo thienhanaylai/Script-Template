@@ -1113,7 +1113,7 @@ oc_set_system_values() {
   as_web_user php -r '
     define("OC_CONSOLE", true);
     require $argv[1] . "/lib/base.php";
-    $cfg = \OC::$server->getConfig();
+    $cfg = \OCP\Server::get(\OCP\IConfig::class);
     $changed = 0;
     foreach (array_slice($argv, 2) as $pair) {
       $pos = strpos($pair, "=");
@@ -1130,6 +1130,21 @@ oc_set_system_values() {
     }
     exit($changed > 0 ? 0 : 1);
   ' "$NC_DIR" "$@"
+}
+
+# Ghi config theo lô; nếu bootstrap PHP lỗi thì quay lại occ cho từng key.
+oc_config_sets() {
+  local pair key val
+  (($# > 0)) || return 0
+  if oc_set_system_values "$@"; then
+    return 0
+  fi
+  log "WARN" "Không ghi config theo lô; thử lại bằng occ config:system:set."
+  for pair in "$@"; do
+    key="${pair%%=*}"
+    val="${pair#*=}"
+    occ config:system:set "$key" --value="$val" >/dev/null || return 1
+  done
 }
 
 # Bật APCu + Redis cho Nextcloud khi extension/dịch vụ có sẵn.
@@ -1159,7 +1174,7 @@ configure_memcache() {
   fi
 
   if ((${#sets[@]} > 0)); then
-    oc_set_system_values "${sets[@]}" ||
+    oc_config_sets "${sets[@]}" ||
       log "WARN" "Không ghi được cấu hình memcache."
   fi
 
@@ -1190,7 +1205,7 @@ configure_nextcloud() {
   else
     occ config:system:delete overwritehost >/dev/null 2>&1 || true
   fi
-  oc_set_system_values "${sets[@]}" ||
+  oc_config_sets "${sets[@]}" ||
     die "Không ghi được cấu hình Nextcloud (overwrite.cli.url/overwritehost)."
   configure_memcache
   occ background:cron >/dev/null || log "WARN" "Không đặt được background job mode cron."
