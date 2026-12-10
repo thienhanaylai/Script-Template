@@ -10,6 +10,16 @@
 #     qua biến môi trường. Dữ liệu chính vẫn nằm ở local storage.
 #   - Không hỗ trợ S3 Primary trong bản này.
 #
+# Tối ưu tốc độ trong bản này:
+#   - Tải tarball Nextcloud ở nền, song song với bước cài package.
+#   - Bench mirror (official + GitHub) và tải từ nguồn nhanh nhất.
+#   - Giải nén bằng lbzip2/pbzip2 khi có.
+#   - apt-get update chỉ chạy một lần; gộp transaction cài package + module PHP.
+#   - RHEL: gộp dnf thành một transaction, fallback từng gói nếu lỗi.
+#   - --no-install-recommends chỉ dùng cho gói tùy chọn; gói lõi giữ recommends.
+#   - Gộp các lệnh occ config thành vài lượt setSystemValues (có fallback occ).
+#   - Dùng lại output occ status; bỏ restorecon -v.
+#
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp.sh | bash
 #
@@ -114,6 +124,17 @@ CRED_FILE=""
 MYSQL_BIN=""
 PHP_SESSION_DIR=""
 STEP_TIMES=()
+# Tối ưu tốc độ
+APT_UPDATED=0
+APT_OPTS=()
+APT_EXTRA_OPTS=(--no-install-recommends)
+DOWNLOAD_PID=""
+NC_ARCHIVE=""
+NC_SIZE=""
+NC_CURL_LOG=""
+NC_MIRROR_URL=""
+NC_MIRROR_SHA_URL=""
+NC_STATUS_OUT=""
 
 # ===== 2. Log và lỗi =====
 log() {
@@ -397,10 +418,17 @@ preflight_environment() {
 }
 
 # ===== 6. Cài package =====
-apt_install() {
+# Tối ưu: apt-get update chỉ chạy 1 lần cho cả lượt cài.
+apt_refresh() {
+  [[ "$APT_UPDATED" == "1" ]] && return 0
   as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
     die "Không cập nhật được danh sách gói apt."
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" ||
+  APT_UPDATED=1
+}
+
+apt_install() {
+  apt_refresh
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTS[@]}" "$@" ||
     die "Không cài được gói: $*"
 }
 
@@ -412,9 +440,32 @@ dnf_install() {
   fi
 }
 
+# Như dnf_install nhưng không die: dùng khi cài lại từng gói sau lỗi gộp lô.
+dnf_install_raw() {
+  if command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y "$@" >/dev/null 2>&1
+  else
+    as_root yum install -y "$@" >/dev/null 2>&1
+  fi
+}
+
 apt_try() {
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" >/dev/null 2>&1 ||
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$@" >/dev/null 2>&1 ||
     log "WARN" "Không cài được gói tùy chọn: $*"
+}
+
+# Cài gói phụ (tăng tốc) mà không làm ồn log khi distro không có gói đó.
+apt_quiet() {
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$@" >/dev/null 2>&1 ||
+    true
+}
+
+dnf_quiet() {
+  if command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y "$@" >/dev/null 2>&1 || true
+  else
+    as_root yum install -y "$@" >/dev/null 2>&1 || true
+  fi
 }
 
 # Cài gói đầu tiên còn tồn tại trong danh sách (tránh hỏng cả lô khi thiếu 1 gói).
@@ -422,7 +473,7 @@ apt_install_first() {
   local pkg
   for pkg in "$@"; do
     [[ -n "$pkg" ]] || continue
-    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" >/dev/null 2>&1; then
+    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$pkg" >/dev/null 2>&1; then
       return 0
     fi
   done
@@ -436,16 +487,41 @@ php_has_module() {
   php -r 'exit(extension_loaded($argv[1]) ? 0 : 1);' "$1" >/dev/null 2>&1
 }
 
-# Module PHP tùy chọn: bỏ qua khi đã có sẵn (vd OPcache built-in trên Ubuntu 26.04),
-# còn lại thử tên theo prefix repo, theo phiên bản đang chạy, rồi tên gói chung.
+# Module PHP tùy chọn: bỏ qua khi đã có sẵn (vd OPcache built-in trên Ubuntu 26.04).
+# Tối ưu: dò tên gói tồn tại rồi cài tất cả trong 1 transaction; lỗi thì fallback từng gói.
 install_php_modules() {
-  local ext ver
+  local ext ver pkg
+  local -a missing_mods=() pkgs=()
   ver="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;' 2>/dev/null || true)"
   for ext in opcache bz2 redis apcu; do
     if php_has_module "$ext"; then
       log "INFO" "Module PHP đã có sẵn: ${ext}."
       continue
     fi
+    missing_mods+=("$ext")
+  done
+  ((${#missing_mods[@]} > 0)) || return 0
+
+  apt_refresh
+  for ext in "${missing_mods[@]}"; do
+    for pkg in "${PHP_PREFIX}${ext}" "${ver:+php${ver}-${ext}}" "php-${ext}"; do
+      [[ -n "$pkg" ]] || continue
+      if apt-cache show "$pkg" >/dev/null 2>&1; then
+        pkgs+=("$pkg")
+        break
+      fi
+    done
+  done
+
+  if ((${#pkgs[@]} > 0)) &&
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y \
+      "${APT_EXTRA_OPTS[@]}" "${pkgs[@]}" >/dev/null 2>&1; then
+    log "INFO" "Đã cài module PHP: ${pkgs[*]}."
+    return 0
+  fi
+
+  # Fallback: cài từng module để một gói lỗi không kéo theo các gói khác.
+  for ext in "${missing_mods[@]}"; do
     apt_install_first "${PHP_PREFIX}${ext}" "${ver:+php${ver}-${ext}}" "php-${ext}" ||
       log "WARN" "Không cài được module PHP tùy chọn: ${ext}."
   done
@@ -526,6 +602,8 @@ prepare_php_repo() {
 }
 
 install_stack() {
+  local pkg
+  local -a core_pkgs=() failed_pkgs=()
   case "$OS_FAMILY" in
     ubuntu | debian)
       # Chọn PHP 8.4 nếu có repo, ngược lại dùng gói mặc định.
@@ -551,6 +629,8 @@ install_stack() {
       # Lấy phiên bản PHP thực tế để dùng đúng đường dẫn cấu hình/socket.
       PHP_VER="$(php -r 'echo PHP_VERSION;' 2>/dev/null | cut -d. -f1,2 || true)"
       install_php_modules
+      # lbzip2 giảm mạnh thời gian giải nén tarball bz2 (tùy chọn).
+      apt_quiet lbzip2
       ;;
     rhel)
       # MariaDB 10.11 từ module nếu có (EL9 mặc định 10.5).
@@ -558,12 +638,25 @@ install_stack() {
       if as_root dnf module list mariadb 2>/dev/null | grep -q '10.11'; then
         as_root dnf module enable -y mariadb:10.11 >/dev/null 2>&1 || true
       fi
-      dnf_install nginx mariadb-server curl tar bzip2 unzip policycoreutils-python-utils cronie
+      # Tối ưu: 1 transaction cho cả stack; nếu lỗi thì cài lại từng gói
+      # để biết chính xác gói nào thiếu thay vì hỏng cả bước cài đặt.
+      core_pkgs=(nginx mariadb-server curl tar bzip2 unzip cronie
+        php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd
+        php-zip php-intl php-bcmath php-gmp php-process php-opcache)
+      if ! dnf_install_raw "${core_pkgs[@]}"; then
+        log "WARN" "Cài gộp thất bại; thử lại từng gói để tìm gói lỗi."
+        failed_pkgs=()
+        for pkg in "${core_pkgs[@]}"; do
+          dnf_install_raw "$pkg" || failed_pkgs+=("$pkg")
+        done
+        ((${#failed_pkgs[@]} == 0)) ||
+          die "Không cài được gói: ${failed_pkgs[*]}"
+      fi
+      # semanage là tùy chọn: script đã có fallback chcon khi thiếu.
+      dnf_try policycoreutils-python-utils
       as_root dnf install -y redis >/dev/null 2>&1 ||
         as_root dnf install -y valkey >/dev/null 2>&1 ||
         log "WARN" "Không cài được Redis/valkey; Nextcloud vẫn chạy nhưng chậm hơn."
-      dnf_install php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd \
-        php-zip php-intl php-bcmath php-gmp php-process php-opcache
       for ext in redis apcu; do
         if php_has_module "$ext"; then
           log "INFO" "Module PHP đã có sẵn: ${ext}."
@@ -571,6 +664,7 @@ install_stack() {
         fi
         dnf_try "php-pecl-$ext"
       done
+      dnf_quiet lbzip2
       PHP_VER=""
       PHP_FPM_SOCK="/run/php-fpm/www.sock"
       WEB_USER="nginx"
@@ -764,13 +858,84 @@ fetch_latest_nextcloud_version() {
     sort -V | tail -n 1
 }
 
-download_nextcloud() {
-  local archive latest_sha actual_sha installed=""
-  if [[ -f "$NC_DIR/config/config.php" ]]; then
-    log "INFO" "Đã có $NC_DIR/config/config.php; bỏ qua tải Nextcloud."
+# Ứng viên tải tarball: official, GitHub releases, hoặc danh sách tự đặt.
+mirror_candidates() {
+  local ver="$1"
+  if [[ -n "${NEXTCLOUD_TARBALL_URL:-}" ]]; then
+    printf '%s\n' "$NEXTCLOUD_TARBALL_URL"
     return 0
   fi
-  archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+  if [[ -n "${NEXTCLOUD_MIRRORS:-}" ]]; then
+    # shellcheck disable=SC2086  # tách danh sách mirror theo khoảng trắng
+    printf '%s\n' ${NEXTCLOUD_MIRRORS}
+    return 0
+  fi
+  printf '%s\n' "https://download.nextcloud.com/server/releases/latest.tar.bz2"
+  if [[ -n "$ver" ]]; then
+    printf '%s\n' "https://github.com/nextcloud-releases/server/releases/download/v${ver}/nextcloud-${ver}.tar.bz2"
+  fi
+}
+
+# Đo tốc độ thật bằng range 2 MB (cả official và GitHub đều hỗ trợ).
+mirror_speed() {
+  local url="$1" speed
+  speed="$(curl -fsSL --range 0-2097151 --max-time 6 --connect-timeout 5 \
+    -o /dev/null -w '%{speed_download}' "$url" 2>/dev/null || true)"
+  [[ "$speed" =~ ^[0-9]+([.][0-9]+)?$ ]] || speed=0
+  printf '%s' "$speed"
+}
+
+pick_nextcloud_mirror() {
+  local ver="$1" url speed best_url="" best=0
+  if [[ -n "${NEXTCLOUD_TARBALL_URL:-}" ]]; then
+    NC_MIRROR_URL="$NEXTCLOUD_TARBALL_URL"
+    log "INFO" "Dùng NEXTCLOUD_TARBALL_URL: $NC_MIRROR_URL"
+    return 0
+  fi
+  if [[ "${NEXTCLOUD_MIRROR_TEST:-1}" != "1" ]]; then
+    NC_MIRROR_URL="$(mirror_candidates "$ver" | head -n 1)"
+    log "INFO" "Bỏ qua bench mirror; dùng: $NC_MIRROR_URL"
+    return 0
+  fi
+
+  while IFS= read -r url; do
+    [[ -n "$url" ]] || continue
+    speed="$(mirror_speed "$url")"
+    if awk -v s="$speed" 'BEGIN { exit !(s > 0) }'; then
+      log "INFO" "Mirror $(human_mb "$speed")/s: $url"
+    else
+      log "WARN" "Không đo được tốc độ mirror: $url"
+    fi
+    if awk -v s="$speed" -v b="$best" 'BEGIN { exit !(s > b) }'; then
+      best="$speed"
+      best_url="$url"
+    fi
+  done <<<"$(mirror_candidates "$ver")"
+
+  if [[ -n "$best_url" ]]; then
+    NC_MIRROR_URL="$best_url"
+    log "INFO" "Chọn mirror nhanh nhất ($(human_mb "$best")/s): $NC_MIRROR_URL"
+  else
+    NC_MIRROR_URL="https://download.nextcloud.com/server/releases/latest.tar.bz2"
+    log "WARN" "Không bench được mirror nào; dùng mặc định: $NC_MIRROR_URL"
+  fi
+}
+
+# Bắt đầu tải tarball ở nền, song song với bước cài package (tối ưu tốc độ).
+start_nextcloud_download() {
+  if [[ -f "$NC_DIR/config/config.php" ]]; then
+    log "INFO" "Đã có $NC_DIR/config/config.php; không cần tải trước."
+    return 0
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    log "INFO" "Chưa có curl; cài trước khi tải Nextcloud."
+    if [[ "$OS_FAMILY" == "rhel" ]]; then
+      dnf_install curl ca-certificates
+    else
+      apt_install curl ca-certificates
+    fi
+  fi
 
   NC_LATEST="$(fetch_latest_nextcloud_version 2>/dev/null || true)"
   if [[ -n "$NC_LATEST" ]]; then
@@ -779,14 +944,90 @@ download_nextcloud() {
     log "WARN" "Không đọc được danh sách phiên bản; sẽ báo theo version.php sau khi giải nén."
   fi
 
-  log "INFO" "Tải Nextcloud latest từ download.nextcloud.com."
-  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
-    https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$archive" ||
-    die "Không tải được Nextcloud latest."
+  pick_nextcloud_mirror "$NC_LATEST"
+  NC_MIRROR_SHA_URL="${NC_MIRROR_URL}.sha256"
 
-  latest_sha="$(curl -fsSL --max-time 30 \
-    https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256 2>/dev/null |
-    awk '{ print $1; exit }' || true)"
+  NC_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+  NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
+  NC_SIZE="$(curl -fsSI --max-time 20 "$NC_MIRROR_URL" 2>/dev/null |
+    awk 'BEGIN { IGNORECASE = 1 } /^content-length:/ { gsub("\r", ""); print $2; exit }')"
+  [[ "$NC_SIZE" =~ ^[0-9]+$ ]] || NC_SIZE=""
+  if [[ -n "$NC_SIZE" ]]; then
+    log "INFO" "Bắt đầu tải Nextcloud ở nền ($(human_mb "$NC_SIZE"), 1 tiến trình): $NC_ARCHIVE"
+  else
+    log "INFO" "Bắt đầu tải Nextcloud ở nền (không rõ dung lượng): $NC_ARCHIVE"
+  fi
+  curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 900 \
+    "$NC_MIRROR_URL" -o "$NC_ARCHIVE" \
+    >/dev/null 2>"$NC_CURL_LOG" &
+  DOWNLOAD_PID=$!
+}
+
+human_mb() {
+  awk -v b="${1:-0}" 'BEGIN { printf "%.1f MB", b / 1048576 }'
+}
+
+# In tiến độ tải để không bị "đứng hình" trong lúc chờ tiến trình nền.
+log_download_progress() {
+  local bytes=0 pct=""
+  [[ -n "$NC_ARCHIVE" && -s "$NC_ARCHIVE" ]] || return 0
+  bytes="$(stat -c %s "$NC_ARCHIVE" 2>/dev/null || printf '0')"
+  if [[ "$NC_SIZE" =~ ^[0-9]+$ ]] && ((NC_SIZE > 0)); then
+    pct=" (~$(( bytes * 100 / NC_SIZE ))%)"
+  fi
+  log "INFO" "Đang tải Nextcloud: $(human_mb "$bytes")${pct}."
+}
+
+download_nextcloud() {
+  local archive latest_sha actual_sha installed="" decomp="" extracted=0 sha_url=""
+  if [[ -f "$NC_DIR/config/config.php" ]]; then
+    log "INFO" "Đã có $NC_DIR/config/config.php; bỏ qua tải Nextcloud."
+    return 0
+  fi
+
+  if [[ -n "$DOWNLOAD_PID" ]]; then
+    log "INFO" "Chờ tiến trình tải Nextcloud (chạy nền từ đầu) hoàn tất..."
+    while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
+      sleep 5
+      log_download_progress
+    done
+    if ! wait "$DOWNLOAD_PID"; then
+      DOWNLOAD_PID=""
+      rm -f "$NC_ARCHIVE"
+      NC_ARCHIVE=""
+      if [[ -s "$NC_CURL_LOG" ]]; then
+        printf '%s\n' '--- Lỗi tải Nextcloud (curl) ---' >&2
+        tail -n 20 "$NC_CURL_LOG" | sed 's/^/  /' >&2
+      fi
+      die "Không tải được Nextcloud latest (curl thất bại)."
+    fi
+    DOWNLOAD_PID=""
+    log_download_progress
+    archive="$NC_ARCHIVE"
+    NC_ARCHIVE=""
+    log "INFO" "Đã tải xong tarball Nextcloud ($(human_mb "$(stat -c %s "$archive")"))."
+  else
+    archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+    NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
+    log "INFO" "Tải Nextcloud latest từ ${NC_MIRROR_URL:-download.nextcloud.com}."
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
+      "${NC_MIRROR_URL:-https://download.nextcloud.com/server/releases/latest.tar.bz2}" \
+      -o "$archive" 2>"$NC_CURL_LOG"; then
+      if [[ -s "$NC_CURL_LOG" ]]; then
+        printf '%s\n' '--- Lỗi tải Nextcloud (curl) ---' >&2
+        tail -n 20 "$NC_CURL_LOG" | sed 's/^/  /' >&2
+      fi
+      die "Không tải được Nextcloud latest."
+    fi
+  fi
+
+  for sha_url in "${NC_MIRROR_SHA_URL:-}" \
+    "https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256"; do
+    [[ -n "$sha_url" ]] || continue
+    latest_sha="$(curl -fsSL --max-time 30 "$sha_url" 2>/dev/null |
+      awk '{ print $1; exit }' || true)"
+    [[ -n "$latest_sha" ]] && break
+  done
   if [[ -n "$latest_sha" ]]; then
     actual_sha="$(sha256sum "$archive" | awk '{ print $1 }')"
     if [[ "$actual_sha" != "$latest_sha" ]]; then
@@ -803,12 +1044,29 @@ download_nextcloud() {
     die "$NC_DIR đã tồn tại và không trống. Di chuyển hoặc xoá trước khi cài."
   fi
 
+  # Giải nén song song bằng lbzip2/pbzip2 nếu có; tar -xjf là phương án dự phòng.
+  if command -v lbzip2 >/dev/null 2>&1; then
+    decomp="lbzip2"
+  elif command -v pbzip2 >/dev/null 2>&1; then
+    decomp="pbzip2"
+  fi
+
   as_root mkdir -p "$(dirname "$NC_DIR")"
-  as_root tar -xjf "$archive" -C "$(dirname "$NC_DIR")" ||
-    {
-      rm -f "$archive"
-      die "Không giải nén được Nextcloud."
-    }
+  if [[ -n "$decomp" ]]; then
+    if "$decomp" -dc "$archive" | as_root tar -xf - -C "$(dirname "$NC_DIR")"; then
+      extracted=1
+      log "INFO" "Đã giải nén bằng $decomp."
+    else
+      log "WARN" "Giải nén bằng $decomp thất bại; thử lại bằng tar -xjf."
+    fi
+  fi
+  if ((extracted == 0)); then
+    as_root tar -xjf "$archive" -C "$(dirname "$NC_DIR")" ||
+      {
+        rm -f "$archive"
+        die "Không giải nén được Nextcloud."
+      }
+  fi
   rm -f "$archive"
 
   if installed="$(nextcloud_version_from_dir "$NC_DIR")"; then
@@ -991,36 +1249,77 @@ wait_for_redis() {
   php_module_loaded redis && redis_service_active
 }
 
+# Gộp nhiều key config vào 1 lần bootstrap PHP, thay vì mỗi key gọi occ một lần.
+# Nhận các cặp key=value trên argv; giá trị toàn chữ số được lưu dạng int.
+oc_set_system_values() {
+  (($# > 0)) || return 0
+  # shellcheck disable=SC2016  # $argv là biến PHP, không phải shell
+  as_web_user php -r '
+    define("OC_CONSOLE", true);
+    require $argv[1] . "/lib/base.php";
+    $cfg = \OCP\Server::get(\OCP\IConfig::class);
+    $changed = 0;
+    foreach (array_slice($argv, 2) as $pair) {
+      $pos = strpos($pair, "=");
+      if ($pos === false) {
+        continue;
+      }
+      $key = substr($pair, 0, $pos);
+      $val = substr($pair, $pos + 1);
+      if (preg_match("/^-?[0-9]+$/", $val) === 1) {
+        $val = (int)$val;
+      }
+      $cfg->setSystemValue($key, $val);
+      $changed++;
+    }
+    exit($changed > 0 ? 0 : 1);
+  ' "$NC_DIR" "$@"
+}
+
+# Ghi config theo lô; nếu bootstrap PHP lỗi thì quay lại occ cho từng key.
+oc_config_sets() {
+  local pair key val
+  (($# > 0)) || return 0
+  if oc_set_system_values "$@"; then
+    return 0
+  fi
+  log "WARN" "Không ghi config theo lô; thử lại bằng occ config:system:set."
+  for pair in "$@"; do
+    key="${pair%%=*}"
+    val="${pair#*=}"
+    occ config:system:set "$key" --value="$val" >/dev/null || return 1
+  done
+}
+
 # Bật APCu + Redis cho Nextcloud khi extension/dịch vụ có sẵn.
 configure_memcache() {
-  local -a parts=()
+  local -a parts=() sets=()
   local ext_note svc_note
   CACHE_STATUS=""
 
   if php_module_loaded apcu; then
-    if occ config:system:set memcache.local --value='\OC\Memcache\APCu' >/dev/null; then
-      parts+=("APCu")
-    else
-      log "WARN" "Không đặt được memcache.local."
-    fi
+    parts+=("APCu")
+    sets+=('memcache.local=\OC\Memcache\APCu')
   fi
 
   if wait_for_redis; then
-    occ config:system:set memcache.distributed --value='\OC\Memcache\Redis' >/dev/null ||
-      log "WARN" "Không đặt được memcache.distributed."
-    occ config:system:set memcache.locking --value='\OC\Memcache\Redis' >/dev/null ||
-      log "WARN" "Không đặt được memcache.locking."
+    parts+=("Redis")
+    sets+=('memcache.distributed=\OC\Memcache\Redis' 'memcache.locking=\OC\Memcache\Redis')
     occ config:system:set redis host --value=127.0.0.1 >/dev/null ||
       log "WARN" "Không đặt được redis host."
     occ config:system:set redis port --type=integer --value=6379 >/dev/null ||
       log "WARN" "Không đặt được redis port."
-    parts+=("Redis")
   else
     ext_note="thiếu"
     svc_note="tắt"
     if php_module_loaded redis; then ext_note="có"; fi
     if redis_service_active; then svc_note="chạy"; fi
     log "WARN" "Không bật được Redis cache (extension: $ext_note; service: $svc_note); dùng file locking mặc định."
+  fi
+
+  if ((${#sets[@]} > 0)); then
+    oc_config_sets "${sets[@]}" ||
+      log "WARN" "Không ghi được cấu hình memcache."
   fi
 
   if ((${#parts[@]} > 0)); then
@@ -1031,6 +1330,7 @@ configure_memcache() {
 
 configure_nextcloud() {
   local url
+  local -a sets=()
   SERVER_IP="$(detect_ip 2>/dev/null || true)"
   [[ -n "$SERVER_IP" ]] || SERVER_IP="localhost"
 
@@ -1041,21 +1341,18 @@ configure_nextcloud() {
   if [[ "$NC_HTTP_PORT" != "80" ]]; then
     url="$url:$NC_HTTP_PORT"
   fi
-  occ config:system:set overwrite.cli.url --value="$url" >/dev/null ||
-    die "Không đặt được overwrite.cli.url."
-  occ config:system:set overwriteprotocol --value=http >/dev/null || true
   # Nextcloud bỏ cổng khi dựng URL tuyệt đối (Location, link trong mail),
   # nên phải ép host:port bằng overwritehost khi không dùng cổng 80.
+  sets+=("overwrite.cli.url=$url" "overwriteprotocol=http" "maintenance_window_start=1")
   if [[ "$NC_HTTP_PORT" != "80" ]]; then
-    occ config:system:set overwritehost --value="$SERVER_IP:$NC_HTTP_PORT" \
-      >/dev/null ||
-      die "Không đặt được overwritehost $SERVER_IP:$NC_HTTP_PORT."
+    sets+=("overwritehost=$SERVER_IP:$NC_HTTP_PORT")
   else
     occ config:system:delete overwritehost >/dev/null 2>&1 || true
   fi
+  oc_config_sets "${sets[@]}" ||
+    die "Không ghi được cấu hình Nextcloud (overwrite.cli.url/overwritehost)."
   configure_memcache
   occ background:cron >/dev/null || log "WARN" "Không đặt được background job mode cron."
-  occ config:system:set maintenance_window_start --type=integer --value=1 >/dev/null || true
 
   as_root tee /etc/cron.d/nextcloud >/dev/null <<EOF
 */5 * * * * $WEB_USER php -f $NC_DIR/cron.php
@@ -1177,7 +1474,7 @@ configure_selinux() {
   if command -v semanage >/dev/null 2>&1; then
     as_root semanage fcontext -a -t httpd_sys_rw_content_t "$NC_DIR(/.*)?" >/dev/null 2>&1 ||
       as_root semanage fcontext -m -t httpd_sys_rw_content_t "$NC_DIR(/.*)?" >/dev/null 2>&1 || true
-    as_root restorecon -Rv "$NC_DIR" >/dev/null 2>&1 || true
+    as_root restorecon -R "$NC_DIR" >/dev/null 2>&1 || true
   else
     log "WARN" "Không có semanage; dùng chcon tạm thời."
     as_root chcon -R -t httpd_sys_rw_content_t "$NC_DIR" >/dev/null 2>&1 || true
@@ -1214,8 +1511,10 @@ allow_http_firewall() {
 
 # ===== 14. Xác minh và phiên bản =====
 collect_versions() {
-  local out
-  out="$(occ status 2>/dev/null || true)"
+  local out="${NC_STATUS_OUT:-}"
+  if [[ -z "$out" ]]; then
+    out="$(occ status 2>/dev/null || true)"
+  fi
   NC_VERSION="$(awk -F': ' '/versionstring:/ { print $2; exit }' <<<"$out")"
   [[ -n "$NC_VERSION" ]] || NC_VERSION="không đọc được"
   collect_php_version
@@ -1248,6 +1547,8 @@ verify_nextcloud() {
   out="$(occ status 2>&1)" || die "Không đọc được trạng thái Nextcloud: $out"
   grep -q 'installed: true' <<<"$out" ||
     die "Nextcloud chưa cài xong: $out"
+  # Dùng lại output này trong collect_versions để khỏi gọi occ status lần nữa.
+  NC_STATUS_OUT="$out"
 
   # Nếu PHP không ghi được session thì CSRF/login hỏng mà không hiện lỗi.
   if [[ -n "$PHP_SESSION_DIR" ]] &&
@@ -1264,6 +1565,47 @@ verify_nextcloud() {
 }
 
 # ===== 15. Tổng kết =====
+# Rút gọn đầu ra --version của MariaDB/Redis thành "Tên phiên bản".
+db_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+-MariaDB/)) {
+        v = substr($0, RSTART, RLENGTH); sub(/-MariaDB$/, "", v); print "MariaDB " v; exit
+      }
+      if (match($0, /Ver [0-9]+\.[0-9]+\.[0-9]+/)) {
+        v = substr($0, RSTART + 4, RLENGTH - 4); print "MySQL " v; exit
+      }
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+/)) {
+        print substr($0, RSTART, RLENGTH); exit
+      }
+      print
+    }'
+}
+
+cache_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      name = (tolower($0) ~ /valkey/) ? "Valkey" : "Redis"
+      if (match($0, /v=[0-9][^ ]*/)) {
+        print name " " substr($0, RSTART + 2, RLENGTH - 2); exit
+      }
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+/)) {
+        print name " " substr($0, RSTART, RLENGTH); exit
+      }
+      print
+    }'
+}
+
+nginx_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      if (match($0, /nginx\/[0-9][^ ]*/)) {
+        print "nginx " substr($0, RSTART + 6, RLENGTH - 6); exit
+      }
+      print
+    }'
+}
+
 print_summary() {
   local code="$1" status item nc_note=""
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
@@ -1271,11 +1613,10 @@ print_summary() {
   printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (LEMP) ==========='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
-  printf 'Web server : %s\n' "${NGINX_VERSION:-chưa xác định}"
+  printf 'Web server : %s\n' "$(nginx_version_short "${NGINX_VERSION:-chưa xác định}")"
   printf 'PHP        : %s\n' "${PHP_VERSION:-chưa xác định}"
-  printf 'Database   : %s\n' "${DB_VERSION:-chưa xác định}"
-  printf 'Redis      : %s\n' "${REDIS_VERSION:-chưa xác định}"
-  [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
+  printf 'Database   : %s\n' "$(db_version_short "${DB_VERSION:-chưa xác định}")"
+  printf 'Redis      : %s\n' "$(cache_version_short "${REDIS_VERSION:-chưa xác định}")"
   if [[ -n "$NC_VERSION" && -n "$NC_LATEST" ]]; then
     if [[ "$NC_VERSION" == "$NC_LATEST" ]]; then
       nc_note=" (mới nhất)"
@@ -1286,19 +1627,24 @@ print_summary() {
   printf 'Nextcloud  : %s%s\n' "${NC_VERSION:-chưa xác định}" "$nc_note"
   printf 'Thư mục    : %s\n' "$NC_DIR"
   printf 'Dữ liệu    : %s\n' "$NC_DATA"
-  [[ -z "$S3_STATUS" ]] || printf 'S3 External: %s\n' "$S3_STATUS"
+  # Chỉ in khi đã gắn bucket; trạng thái "chưa cấu hình/thiếu biến" là nhiễu.
+  case "$S3_STATUS" in
+    "" | *"chưa cấu hình"* | *"thiếu:"*) ;;
+    *) printf 'S3 External: %s\n' "$S3_STATUS" ;;
+  esac
+  # URL, admin và mật khẩu đặt liền nhau để dễ lấy tự động từ log.
   if [[ -n "$SERVER_IP" ]]; then
     printf 'Địa chỉ    : http://%s' "$SERVER_IP"
     [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
     printf '\n'
   fi
-  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
-  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   if ((code == 0)); then
     printf 'Admin      : %s\n' "$ADMIN_USER"
     printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
     [[ -z "$CRED_FILE" ]] || printf 'Lưu tại    : %s\n' "$CRED_FILE"
   fi
+  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if ((${#STEP_TIMES[@]} > 0)); then
@@ -1388,6 +1734,10 @@ on_exit() {
   local code=$?
   set +e
   trap - ERR EXIT
+  # Dừng curl nền và dọn tarball tạm nếu lần cài thất bại giữa chừng.
+  [[ -z "$DOWNLOAD_PID" ]] || kill "$DOWNLOAD_PID" 2>/dev/null || true
+  [[ -z "$NC_ARCHIVE" ]] || rm -f "$NC_ARCHIVE"
+  [[ -z "$NC_CURL_LOG" ]] || rm -f "$NC_CURL_LOG"
   print_summary "$code"
   exit "$code"
 }
@@ -1407,6 +1757,8 @@ main() {
   log "INFO" "Log: $LOG_FILE"
 
   run_step "Kiểm tra môi trường" preflight_environment
+  # Tối ưu: tải tarball ở nền ngay từ đây để chạy song song với bước cài package.
+  run_step "Bắt đầu tải Nextcloud" start_nextcloud_download
   run_step "Chuẩn bị repo PHP" prepare_php_repo
   run_step "Cài Nginx, PHP-FPM, MariaDB, Redis" install_stack
   run_step "Kiểm tra phiên bản PHP" verify_php_version
