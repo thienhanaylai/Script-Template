@@ -1,0 +1,34 @@
+{
+  "dismissed": {},
+  "skills": {
+    "sanity-best-practices": {
+      "installedAt": "2026-08-27T03:33:54.871Z",
+      "skillFolderHash": "06a93f8ecfbc200dad97b9f5dfd8474a04a37383",
+      "skillPath": "skills/sanity-best-practices/SKILL.md",
+      "source": "sanity-io/agent-toolkit",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/sanity-io/agent-toolkit.git",
+      "updatedAt": "2026-08-31T15:22:18.237Z"
+    },
+    "sanity-migration": {
+      "installedAt": "2026-08-27T03:33:54.874Z",
+      "skillFolderHash": "89491b0d00b52d185ad87a337641e467b7bfef6c",
+      "skillPath": "skills/sanity-migration/SKILL.md",
+      "source": "sanity-io/agent-toolkit",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/sanity-io/agent-toolkit.git",
+      "updatedAt": "2026-08-31T15:22:47.895Z"
+    },
+    "token-saver-opencode": {
+      "commit": "189dda743c3dd870e384753c47b72bc61c49616f",
+      "installedAt": "2026-12-02T06:44:41.634Z",
+      "skillFolderHash": "ab446e8749a02cb0be418fe5f4e3a8857f8015f1",
+      "skillPath": "skills/token-saver-opencode/SKILL.md",
+      "source": "otnc/skills_ai-agent-saving-tech",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/otnc/skills_ai-agent-saving-tech.git",
+      "updatedAt": "2026-12-02T06:44:41.634Z"
+    }
+  },
+  "version": 3
+}

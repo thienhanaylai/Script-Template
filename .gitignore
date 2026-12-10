@@ -1,15 +1,49 @@
-# Runtime secrets and credentials
-nextcloud-credentials.txt
-openclaw-credentials.txt
-.env
-.env.*
+# opencode-github-sync — machine-local, never committed
+machine.jsonc
+overrides.jsonc
+.opencode-sync.lock
 
-# Logs and temporary files
-*.log
-latest.log
-*.tmp
-*.bak
+# Runtime / generated
+node_modules/
+bun.lock
+logs/
+**/__pycache__/
+*.pyc
 
-# OS/editor noise
+# Session storage lives in _sessions/ as portable shards.
+# The raw database is far too large for git and cannot be merged.
+_data/opencode.db
+_data/opencode.db-shm
+_data/opencode.db-wal
+_data/bin/
+_data/log/
+_data/tool-output/
+_data/snapshot/
+_data/storage/session
+_data/storage/session_diff
+
+# Machine-local UI state and the autosync runtime state
+_state/session.json
+_state/opencode-sync-autosync.json
+_state/opencode-sync-autosync.json.tmp
+
+# OpenCode 2 machine files: the background-service record (URL, pid and a
+# plaintext password, in both the config and the state directory), lock files
+# and per-machine histories
+/service.json
+_state/service.json
+_state/locks/
+_state/**/locks/
+_state/**/*.lock
+_state/pty/
+_state/latest/tui/
+_state/prompt-history.jsonl
+_state/frecency.jsonl
+
+# Empty directories recreated by OpenCode at runtime
+plugin/
+
+# OS files
 .DS_Store
 Thumbs.db
+desktop.ini

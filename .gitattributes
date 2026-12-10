@@ -1,2 +1,13 @@
-*.sh text eol=lf
-*.md text eol=lf
+# Store and check out everything with LF.
+# "text=auto" alone would rewrite files to CRLF on Windows, which silently
+# breaks shell scripts shipped inside skills and makes every cross-platform
+# pull look like a whole-file change.
+* text=auto eol=lf
+
+# Session shards are gzipped JSON — binary, and never line-merged
+_sessions/*.json.gz binary
+
+# Skill notes grow by appended sections on several machines at once. Keep both
+# sides instead of stopping the sync on a conflict; JSON and JSONC still stop.
+_agents/**/references/**/*.md merge=union
+_agents/**/lessons-learned.md merge=union
