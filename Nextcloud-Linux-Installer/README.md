@@ -535,6 +535,40 @@ không tạo admin.
 
 ## Sơ đồ quy trình cài đặt
 
+### Sơ đồ LEMP — `install-nextcloud-lemp.sh`
+
+Đúng theo thứ tự `run_step` trong script:
+
+```mermaid
+flowchart TD
+    A["Kiểm tra môi trường"] --> B["Chọn mirror + tải Nextcloud (nền)"]
+    B --> C["Chuẩn bị repo PHP"]
+    C --> D["Cài Nginx, PHP-FPM, MariaDB, Redis"]
+    D --> E["Kiểm tra phiên bản PHP"]
+    E --> F["Bật dịch vụ"]
+    F --> G["Cấu hình PHP + thư mục session"]
+    G --> H["Cấu hình MariaDB"]
+    H --> I["Tải Nextcloud: chờ, SHA-256, giải nén"]
+    I --> J["Cấu hình Nginx"]
+    J --> K["Cài Nextcloud (occ maintenance:install)"]
+    K --> L["Cấu hình Nextcloud: domain, cache, cron"]
+    L --> M{"Đủ biến NEXTCLOUD_S3_*?"}
+    M -->|Có| N["Tạo mount S3 External"]
+    M -->|Không| O["Chỉ bật files_external"]
+    N --> P["Cấu hình SELinux"]
+    O --> P
+    P --> Q["Mở cổng firewall"]
+    Q --> R["Xác minh Nextcloud"]
+    R --> S["Tổng kết + ghi credentials"]
+```
+
+Bản `install-nextcloud-lemp-s3.sh` dùng đúng thứ tự trên nhưng **bỏ bước S3
+External** và chèn **Tạo config S3 Primary** ngay sau "Cấu hình Nginx", trước
+"Cài Nextcloud" — vì `objectstore` phải có trong `config.php` trước khi chạy
+`occ maintenance:install`.
+
+### Sơ đồ Snap — `install-nextcloud.sh`, `install-nextcloud-s3.sh`
+
 ```mermaid
 flowchart TD
     A["Kiểm tra môi trường"] --> B["Cài snapd nếu thiếu"]
@@ -859,8 +893,9 @@ Lưu ý:
 
 ## Script `install-nextcloud-lemp.sh` làm gì
 
-Mỗi bước dưới đây là một `run_step`, được ghi log kèm thời gian riêng. Bước nào
-lỗi thì script dừng, in đúng output/lỗi của bước đó và tổng kết có `Bước lỗi`.
+Mỗi mục dưới đây tương ứng một bước trong `main()`; một vài bước được gộp cho dễ
+đọc. Mỗi bước được ghi log kèm thời gian riêng; bước nào lỗi thì script dừng, in
+đúng output/lỗi của bước đó và tổng kết có `Bước lỗi`.
 
 ### 1. Kiểm tra môi trường
 
@@ -876,7 +911,14 @@ lỗi thì script dừng, in đúng output/lỗi của bước đó và tổng k
   `NEXTCLOUD_S3_*` (kiểu boolean, cổng, endpoint, tên mount).
 - **Cài trùng**: dừng nếu đã có `config/config.php` — script chỉ dùng cho cài mới.
 
-### 2. Chọn và thêm repo PHP
+### 2. Bắt đầu tải Nextcloud (nền)
+
+Ngay sau kiểm tra môi trường, script chọn mirror nhanh nhất (đo 2 MB đầu của
+`download.nextcloud.com` và GitHub release) rồi khởi động `curl` ở nền. Tải chạy
+song song với bước cài package; bước "Tải Nextcloud" sau đó chỉ chờ phần còn lại,
+xác minh SHA-256 và giải nén.
+
+### 3. Chọn và thêm repo PHP
 
 - Đọc PHP đang có (nếu có) và so sánh theo `major.minor`: chỉ chấp nhận **8.3–8.5**.
   Nhờ vậy `8.5.4` được coi là `8.5`, không bị từ chối nhầm.
@@ -885,7 +927,7 @@ lỗi thì script dừng, in đúng output/lỗi của bước đó và tổng k
   Debian dùng keyring + repo `packages.sury.org`, EL dùng EPEL + Remi
   (`php:remi-8.4`) và bật CRB.
 
-### 3. Cài Nginx, PHP-FPM, MariaDB, Redis
+### 4. Cài Nginx, PHP-FPM, MariaDB, Redis
 
 - Ubuntu/Debian: cài `nginx`, `mariadb-server`, `redis-server`, `cron`, công cụ
   giải nén và bộ extension PHP bắt buộc (`mysql`, `mbstring`, `xml`, `curl`,
@@ -896,12 +938,12 @@ lỗi thì script dừng, in đúng output/lỗi của bước đó và tổng k
   gói nào đã có thì bỏ qua, gói nào không tồn tại chỉ cảnh báo — không làm hỏng
   cả lô như khi cài gộp.
 
-### 4. Bật dịch vụ
+### 5. Bật dịch vụ
 
 `mariadb`, `nginx`, `php-fpm` (đúng phiên bản, vd `php8.4-fpm`), `redis`/`valkey`,
 `crond`/`cron`. Dịch vụ bắt buộc lỗi thì dừng; Redis lỗi chỉ cảnh báo.
 
-### 5. Cấu hình PHP
+### 6. Cấu hình PHP
 
 - Ghi `php.ini`/`conf.d`: `memory_limit 512M`, upload/post `10G`,
   `max_execution_time`/`max_input_time` 3600, OPcache bật.
@@ -913,19 +955,19 @@ lỗi thì script dừng, in đúng output/lỗi của bước đó và tổng k
   mà không báo sai mật khẩu.
 - Kiểm tra lại phiên bản PHP thực tế sau khi cài; ngoài 8.3–8.5 thì dừng.
 
-### 6. Tạo database
+### 7. Tạo database
 
 Tạo database `utf8mb4` + user riêng cho Nextcloud với mật khẩu ngẫu nhiên
 (hoặc `NEXTCLOUD_LEMP_DB_PASS`). Không dùng user `root` cho Nextcloud.
 
-### 7. Tải Nextcloud và đối chiếu phiên bản
+### 8. Tải Nextcloud và đối chiếu phiên bản
 
 - Hỏi `download.nextcloud.com` xem bản `latest` là bao nhiêu, in ra trước khi tải.
 - Tải `latest.tar.bz2`, **xác minh SHA-256** với file `.sha256` chính thức.
 - Giải nén, đọc `version.php` để biết bản vừa giải nén, cảnh báo nếu lệch bản mới
   nhất (ví dụ mirror trả bản cũ).
 
-### 8. Cấu hình Nginx
+### 9. Cấu hình Nginx
 
 - Tạo `/etc/nginx/conf.d/nextcloud.conf` với `upstream php-handler` trỏ đúng
   socket PHP-FPM của OS, `root` là thư mục cài, `index index.php`,
@@ -936,12 +978,12 @@ Tạo database `utf8mb4` + user riêng cho Nextcloud với mật khẩu ngẫu n
   `occ`, thêm redirect `.well-known` cho CardDAV/CalDAV.
 - Nếu dùng cổng 80 thì tắt site mặc định của Nginx; chạy `nginx -t` trước khi reload.
 
-### 9. Cài Nextcloud bằng `occ`
+### 10. Cài Nextcloud bằng `occ`
 
 `occ maintenance:install` với MariaDB, admin, thư mục dữ liệu; log phiên bản vừa
 cài và so với bản mới nhất.
 
-### 10. Cấu hình Nextcloud
+### 11. Cấu hình Nextcloud
 
 - `trusted_domains`: `localhost` + IP máy chủ.
 - `overwrite.cli.url`, `overwriteprotocol`, và `overwritehost = <IP>:<cổng>` khi
@@ -951,20 +993,20 @@ cài và so với bản mới nhất.
   `redis`, tự start service, `phpenmod redis` + restart PHP-FPM nếu cần.
 - `background:cron` + file `/etc/cron.d/nextcloud` chạy `cron.php` mỗi 5 phút.
 
-### 11. External storage (S3)
+### 12. External storage (S3)
 
 Bật `files_external`. Nếu có đủ `NEXTCLOUD_S3_BUCKET/ENDPOINT/KEY/SECRET` thì tạo
 mount `amazons3` ngay (`occ files_external:create`), kiểm tra lại mount đã xuất
 hiện; thiếu biến thì chỉ bật và ghi chú, không làm hỏng cài đặt.
 
-### 12. SELinux và firewall
+### 13. SELinux và firewall
 
 - EL đang Enforcing: bật `httpd_can_network_connect`, gán context
   `httpd_sys_rw_content_t` cho thư mục Nextcloud (fallback `chcon`).
 - Mở đúng cổng HTTP trên UFW hoặc firewalld (không tự bật firewall, không tắt
   firewall). Không có firewall thì ghi chú rõ.
 
-### 13. Xác minh
+### 14. Xác minh
 
 - `occ status`: `installed: true`, `maintenance: false`, in phiên bản.
 - `status.php` qua `127.0.0.1:<port>` phải trả 200.
@@ -972,7 +1014,7 @@ hiện; thiếu biến thì chỉ bật và ghi chú, không làm hỏng cài đ
 - Web user phải ghi được thư mục session PHP (nếu không, đăng nhập sẽ thất bại).
 - Thu thập phiên bản OS, Nginx, PHP, MariaDB, Redis, Nextcloud để in tổng kết.
 
-### 14. Tổng kết và lưu thông tin
+### 15. Tổng kết và lưu thông tin
 
 In trạng thái, địa chỉ truy cập, admin + mật khẩu, thư mục, cổng, firewall,
 cache, S3, thời gian từng bước, đường dẫn log; đồng thời ghi
