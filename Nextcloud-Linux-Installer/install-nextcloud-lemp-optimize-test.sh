@@ -122,6 +122,8 @@ APT_UPDATED=0
 APT_OPTS=(--no-install-recommends)
 DOWNLOAD_PID=""
 NC_ARCHIVE=""
+NC_SIZE=""
+NC_CURL_LOG=""
 NC_STATUS_OUT=""
 
 # ===== 2. Log và lỗi =====
@@ -847,11 +849,35 @@ start_nextcloud_download() {
   fi
 
   NC_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
-  log "INFO" "Bắt đầu tải Nextcloud ở nền: $NC_ARCHIVE"
+  NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
+  NC_SIZE="$(curl -fsSI --max-time 20 \
+    https://download.nextcloud.com/server/releases/latest.tar.bz2 2>/dev/null |
+    awk 'BEGIN { IGNORECASE = 1 } /^content-length:/ { gsub("\r", ""); print $2; exit }')"
+  [[ "$NC_SIZE" =~ ^[0-9]+$ ]] || NC_SIZE=""
+  if [[ -n "$NC_SIZE" ]]; then
+    log "INFO" "Bắt đầu tải Nextcloud ở nền ($(human_mb "$NC_SIZE"), 1 tiến trình): $NC_ARCHIVE"
+  else
+    log "INFO" "Bắt đầu tải Nextcloud ở nền (không rõ dung lượng): $NC_ARCHIVE"
+  fi
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 900 \
     https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$NC_ARCHIVE" \
-    >/dev/null 2>&1 &
+    >/dev/null 2>"$NC_CURL_LOG" &
   DOWNLOAD_PID=$!
+}
+
+human_mb() {
+  awk -v b="${1:-0}" 'BEGIN { printf "%.1f MB", b / 1048576 }'
+}
+
+# In tiến độ tải để không bị "đứng hình" trong lúc chờ tiến trình nền.
+log_download_progress() {
+  local bytes=0 pct=""
+  [[ -n "$NC_ARCHIVE" && -s "$NC_ARCHIVE" ]] || return 0
+  bytes="$(stat -c %s "$NC_ARCHIVE" 2>/dev/null || printf '0')"
+  if [[ "$NC_SIZE" =~ ^[0-9]+$ ]] && ((NC_SIZE > 0)); then
+    pct=" (~$(( bytes * 100 / NC_SIZE ))%)"
+  fi
+  log "INFO" "Đang tải Nextcloud: $(human_mb "$bytes")${pct}."
 }
 
 download_nextcloud() {
@@ -863,22 +889,38 @@ download_nextcloud() {
 
   if [[ -n "$DOWNLOAD_PID" ]]; then
     log "INFO" "Chờ tiến trình tải Nextcloud (chạy nền từ đầu) hoàn tất..."
+    while kill -0 "$DOWNLOAD_PID" 2>/dev/null; do
+      sleep 5
+      log_download_progress
+    done
     if ! wait "$DOWNLOAD_PID"; then
       DOWNLOAD_PID=""
       rm -f "$NC_ARCHIVE"
       NC_ARCHIVE=""
+      if [[ -s "$NC_CURL_LOG" ]]; then
+        printf '%s\n' '--- Lỗi tải Nextcloud (curl) ---' >&2
+        tail -n 20 "$NC_CURL_LOG" | sed 's/^/  /' >&2
+      fi
       die "Không tải được Nextcloud latest (curl thất bại)."
     fi
     DOWNLOAD_PID=""
+    log_download_progress
     archive="$NC_ARCHIVE"
     NC_ARCHIVE=""
-    log "INFO" "Đã tải xong tarball Nextcloud."
+    log "INFO" "Đã tải xong tarball Nextcloud ($(human_mb "$(stat -c %s "$archive")"))."
   else
     archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
+    NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
     log "INFO" "Tải Nextcloud latest từ download.nextcloud.com."
-    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
-      https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$archive" ||
+    if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
+      https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$archive" \
+      2>"$NC_CURL_LOG"; then
+      if [[ -s "$NC_CURL_LOG" ]]; then
+        printf '%s\n' '--- Lỗi tải Nextcloud (curl) ---' >&2
+        tail -n 20 "$NC_CURL_LOG" | sed 's/^/  /' >&2
+      fi
       die "Không tải được Nextcloud latest."
+    fi
   fi
 
   latest_sha="$(curl -fsSL --max-time 30 \
@@ -1548,6 +1590,7 @@ on_exit() {
   # Dừng curl nền và dọn tarball tạm nếu lần cài thất bại giữa chừng.
   [[ -z "$DOWNLOAD_PID" ]] || kill "$DOWNLOAD_PID" 2>/dev/null || true
   [[ -z "$NC_ARCHIVE" ]] || rm -f "$NC_ARCHIVE"
+  [[ -z "$NC_CURL_LOG" ]] || rm -f "$NC_CURL_LOG"
   print_summary "$code"
   exit "$code"
 }
