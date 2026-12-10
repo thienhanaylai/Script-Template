@@ -126,6 +126,8 @@ DOWNLOAD_PID=""
 NC_ARCHIVE=""
 NC_SIZE=""
 NC_CURL_LOG=""
+NC_MIRROR_URL=""
+NC_MIRROR_SHA_URL=""
 NC_STATUS_OUT=""
 
 # ===== 2. Log và lỗi =====
@@ -850,6 +852,69 @@ fetch_latest_nextcloud_version() {
     sort -V | tail -n 1
 }
 
+# Ứng viên tải tarball: official, GitHub releases, hoặc danh sách tự đặt.
+mirror_candidates() {
+  local ver="$1"
+  if [[ -n "${NEXTCLOUD_TARBALL_URL:-}" ]]; then
+    printf '%s\n' "$NEXTCLOUD_TARBALL_URL"
+    return 0
+  fi
+  if [[ -n "${NEXTCLOUD_MIRRORS:-}" ]]; then
+    # shellcheck disable=SC2086  # tách danh sách mirror theo khoảng trắng
+    printf '%s\n' ${NEXTCLOUD_MIRRORS}
+    return 0
+  fi
+  printf '%s\n' "https://download.nextcloud.com/server/releases/latest.tar.bz2"
+  if [[ -n "$ver" ]]; then
+    printf '%s\n' "https://github.com/nextcloud-releases/server/releases/download/v${ver}/nextcloud-${ver}.tar.bz2"
+  fi
+}
+
+# Đo tốc độ thật bằng range 2 MB (cả official và GitHub đều hỗ trợ).
+mirror_speed() {
+  local url="$1" speed
+  speed="$(curl -fsSL --range 0-2097151 --max-time 6 --connect-timeout 5 \
+    -o /dev/null -w '%{speed_download}' "$url" 2>/dev/null || true)"
+  [[ "$speed" =~ ^[0-9]+([.][0-9]+)?$ ]] || speed=0
+  printf '%s' "$speed"
+}
+
+pick_nextcloud_mirror() {
+  local ver="$1" url speed best_url="" best=0
+  if [[ -n "${NEXTCLOUD_TARBALL_URL:-}" ]]; then
+    NC_MIRROR_URL="$NEXTCLOUD_TARBALL_URL"
+    log "INFO" "Dùng NEXTCLOUD_TARBALL_URL: $NC_MIRROR_URL"
+    return 0
+  fi
+  if [[ "${NEXTCLOUD_MIRROR_TEST:-1}" != "1" ]]; then
+    NC_MIRROR_URL="$(mirror_candidates "$ver" | head -n 1)"
+    log "INFO" "Bỏ qua bench mirror; dùng: $NC_MIRROR_URL"
+    return 0
+  fi
+
+  while IFS= read -r url; do
+    [[ -n "$url" ]] || continue
+    speed="$(mirror_speed "$url")"
+    if awk -v s="$speed" 'BEGIN { exit !(s > 0) }'; then
+      log "INFO" "Mirror $(human_mb "$speed")/s: $url"
+    else
+      log "WARN" "Không đo được tốc độ mirror: $url"
+    fi
+    if awk -v s="$speed" -v b="$best" 'BEGIN { exit !(s > b) }'; then
+      best="$speed"
+      best_url="$url"
+    fi
+  done <<<"$(mirror_candidates "$ver")"
+
+  if [[ -n "$best_url" ]]; then
+    NC_MIRROR_URL="$best_url"
+    log "INFO" "Chọn mirror nhanh nhất ($(human_mb "$best")/s): $NC_MIRROR_URL"
+  else
+    NC_MIRROR_URL="https://download.nextcloud.com/server/releases/latest.tar.bz2"
+    log "WARN" "Không bench được mirror nào; dùng mặc định: $NC_MIRROR_URL"
+  fi
+}
+
 # Bắt đầu tải tarball ở nền, song song với bước cài package (tối ưu tốc độ).
 start_nextcloud_download() {
   if [[ -f "$NC_DIR/config/config.php" ]]; then
@@ -873,10 +938,12 @@ start_nextcloud_download() {
     log "WARN" "Không đọc được danh sách phiên bản; sẽ báo theo version.php sau khi giải nén."
   fi
 
+  pick_nextcloud_mirror "$NC_LATEST"
+  NC_MIRROR_SHA_URL="${NC_MIRROR_URL}.sha256"
+
   NC_ARCHIVE="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
   NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
-  NC_SIZE="$(curl -fsSI --max-time 20 \
-    https://download.nextcloud.com/server/releases/latest.tar.bz2 2>/dev/null |
+  NC_SIZE="$(curl -fsSI --max-time 20 "$NC_MIRROR_URL" 2>/dev/null |
     awk 'BEGIN { IGNORECASE = 1 } /^content-length:/ { gsub("\r", ""); print $2; exit }')"
   [[ "$NC_SIZE" =~ ^[0-9]+$ ]] || NC_SIZE=""
   if [[ -n "$NC_SIZE" ]]; then
@@ -885,7 +952,7 @@ start_nextcloud_download() {
     log "INFO" "Bắt đầu tải Nextcloud ở nền (không rõ dung lượng): $NC_ARCHIVE"
   fi
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 900 \
-    https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$NC_ARCHIVE" \
+    "$NC_MIRROR_URL" -o "$NC_ARCHIVE" \
     >/dev/null 2>"$NC_CURL_LOG" &
   DOWNLOAD_PID=$!
 }
@@ -906,7 +973,7 @@ log_download_progress() {
 }
 
 download_nextcloud() {
-  local archive latest_sha actual_sha installed="" decomp="" extracted=0
+  local archive latest_sha actual_sha installed="" decomp="" extracted=0 sha_url=""
   if [[ -f "$NC_DIR/config/config.php" ]]; then
     log "INFO" "Đã có $NC_DIR/config/config.php; bỏ qua tải Nextcloud."
     return 0
@@ -936,10 +1003,10 @@ download_nextcloud() {
   else
     archive="$(mktemp "${TMPDIR:-/tmp}/nextcloud.XXXXXX.tar.bz2")"
     NC_CURL_LOG="$(mktemp "${TMPDIR:-/tmp}/nextcloud-curl.XXXXXX.log")"
-    log "INFO" "Tải Nextcloud latest từ download.nextcloud.com."
+    log "INFO" "Tải Nextcloud latest từ ${NC_MIRROR_URL:-download.nextcloud.com}."
     if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 600 \
-      https://download.nextcloud.com/server/releases/latest.tar.bz2 -o "$archive" \
-      2>"$NC_CURL_LOG"; then
+      "${NC_MIRROR_URL:-https://download.nextcloud.com/server/releases/latest.tar.bz2}" \
+      -o "$archive" 2>"$NC_CURL_LOG"; then
       if [[ -s "$NC_CURL_LOG" ]]; then
         printf '%s\n' '--- Lỗi tải Nextcloud (curl) ---' >&2
         tail -n 20 "$NC_CURL_LOG" | sed 's/^/  /' >&2
@@ -948,9 +1015,13 @@ download_nextcloud() {
     fi
   fi
 
-  latest_sha="$(curl -fsSL --max-time 30 \
-    https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256 2>/dev/null |
-    awk '{ print $1; exit }' || true)"
+  for sha_url in "${NC_MIRROR_SHA_URL:-}" \
+    "https://download.nextcloud.com/server/releases/latest.tar.bz2.sha256"; do
+    [[ -n "$sha_url" ]] || continue
+    latest_sha="$(curl -fsSL --max-time 30 "$sha_url" 2>/dev/null |
+      awk '{ print $1; exit }' || true)"
+    [[ -n "$latest_sha" ]] && break
+  done
   if [[ -n "$latest_sha" ]]; then
     actual_sha="$(sha256sum "$archive" | awk '{ print $1 }')"
     if [[ "$actual_sha" != "$latest_sha" ]]; then
