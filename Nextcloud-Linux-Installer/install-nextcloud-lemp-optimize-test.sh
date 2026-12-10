@@ -7,7 +7,8 @@
 #   - Tải tarball Nextcloud ở nền, song song với bước cài package.
 #   - Giải nén bằng lbzip2/pbzip2 khi có (nhanh hơn tar -xj nhiều).
 #   - apt-get update chỉ chạy 1 lần; gộp transaction cài package + module PHP.
-#   - RHEL: gộp các lượt dnf thành 1 transaction.
+#   - RHEL: gộp các lượt dnf thành 1 transaction, fallback từng gói nếu lỗi.
+#   - --no-install-recommends chỉ dùng cho gói tùy chọn; gói lõi giữ recommends.
 #   - Gộp ~14 lệnh occ config thành 2 lượt setSystemValues.
 #   - Dùng lại output occ status; bỏ restorecon -v.
 # Mục tiêu: giảm tổng thời gian từ ~1m45–2m05 xuống ~1m10–1m30.
@@ -119,7 +120,8 @@ PHP_SESSION_DIR=""
 STEP_TIMES=()
 # Tối ưu tốc độ
 APT_UPDATED=0
-APT_OPTS=(--no-install-recommends)
+APT_OPTS=()
+APT_EXTRA_OPTS=(--no-install-recommends)
 DOWNLOAD_PID=""
 NC_ARCHIVE=""
 NC_SIZE=""
@@ -430,14 +432,23 @@ dnf_install() {
   fi
 }
 
+# Như dnf_install nhưng không die: dùng khi cài lại từng gói sau lỗi gộp lô.
+dnf_install_raw() {
+  if command -v dnf >/dev/null 2>&1; then
+    as_root dnf install -y "$@" >/dev/null 2>&1
+  else
+    as_root yum install -y "$@" >/dev/null 2>&1
+  fi
+}
+
 apt_try() {
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTS[@]}" "$@" >/dev/null 2>&1 ||
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$@" >/dev/null 2>&1 ||
     log "WARN" "Không cài được gói tùy chọn: $*"
 }
 
 # Cài gói phụ (tăng tốc) mà không làm ồn log khi distro không có gói đó.
 apt_quiet() {
-  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTS[@]}" "$@" >/dev/null 2>&1 ||
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$@" >/dev/null 2>&1 ||
     true
 }
 
@@ -454,7 +465,7 @@ apt_install_first() {
   local pkg
   for pkg in "$@"; do
     [[ -n "$pkg" ]] || continue
-    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_OPTS[@]}" "$pkg" >/dev/null 2>&1; then
+    if as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "${APT_EXTRA_OPTS[@]}" "$pkg" >/dev/null 2>&1; then
       return 0
     fi
   done
@@ -496,7 +507,7 @@ install_php_modules() {
 
   if ((${#pkgs[@]} > 0)) &&
     as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y \
-      "${APT_OPTS[@]}" "${pkgs[@]}" >/dev/null 2>&1; then
+      "${APT_EXTRA_OPTS[@]}" "${pkgs[@]}" >/dev/null 2>&1; then
     log "INFO" "Đã cài module PHP: ${pkgs[*]}."
     return 0
   fi
@@ -583,6 +594,8 @@ prepare_php_repo() {
 }
 
 install_stack() {
+  local pkg
+  local -a core_pkgs=() failed_pkgs=()
   case "$OS_FAMILY" in
     ubuntu | debian)
       # Chọn PHP 8.4 nếu có repo, ngược lại dùng gói mặc định.
@@ -617,10 +630,22 @@ install_stack() {
       if as_root dnf module list mariadb 2>/dev/null | grep -q '10.11'; then
         as_root dnf module enable -y mariadb:10.11 >/dev/null 2>&1 || true
       fi
-      # Tối ưu: 1 transaction cho cả stack thay vì 2–3 lượt dnf.
-      dnf_install nginx mariadb-server curl tar bzip2 unzip policycoreutils-python-utils cronie \
-        php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd \
-        php-zip php-intl php-bcmath php-gmp php-process php-opcache
+      # Tối ưu: 1 transaction cho cả stack; nếu lỗi thì cài lại từng gói
+      # để biết chính xác gói nào thiếu thay vì hỏng cả bước cài đặt.
+      core_pkgs=(nginx mariadb-server curl tar bzip2 unzip cronie
+        php-cli php-fpm php-mysqlnd php-mbstring php-xml php-gd
+        php-zip php-intl php-bcmath php-gmp php-process php-opcache)
+      if ! dnf_install_raw "${core_pkgs[@]}"; then
+        log "WARN" "Cài gộp thất bại; thử lại từng gói để tìm gói lỗi."
+        failed_pkgs=()
+        for pkg in "${core_pkgs[@]}"; do
+          dnf_install_raw "$pkg" || failed_pkgs+=("$pkg")
+        done
+        ((${#failed_pkgs[@]} == 0)) ||
+          die "Không cài được gói: ${failed_pkgs[*]}"
+      fi
+      # semanage là tùy chọn: script đã có fallback chcon khi thiếu.
+      dnf_try policycoreutils-python-utils
       as_root dnf install -y redis >/dev/null 2>&1 ||
         as_root dnf install -y valkey >/dev/null 2>&1 ||
         log "WARN" "Không cài được Redis/valkey; Nextcloud vẫn chạy nhưng chậm hơn."
