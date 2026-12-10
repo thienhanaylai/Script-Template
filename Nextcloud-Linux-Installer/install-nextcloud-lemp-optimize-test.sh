@@ -1488,6 +1488,47 @@ verify_nextcloud() {
 }
 
 # ===== 15. Tổng kết =====
+# Rút gọn đầu ra --version của MariaDB/Redis thành "Tên phiên bản".
+db_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+-MariaDB/)) {
+        v = substr($0, RSTART, RLENGTH); sub(/-MariaDB$/, "", v); print "MariaDB " v; exit
+      }
+      if (match($0, /Ver [0-9]+\.[0-9]+\.[0-9]+/)) {
+        v = substr($0, RSTART + 4, RLENGTH - 4); print "MySQL " v; exit
+      }
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+/)) {
+        print substr($0, RSTART, RLENGTH); exit
+      }
+      print
+    }'
+}
+
+cache_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      name = (tolower($0) ~ /valkey/) ? "Valkey" : "Redis"
+      if (match($0, /v=[0-9][^ ]*/)) {
+        print name " " substr($0, RSTART + 2, RLENGTH - 2); exit
+      }
+      if (match($0, /[0-9]+\.[0-9]+\.[0-9]+/)) {
+        print name " " substr($0, RSTART, RLENGTH); exit
+      }
+      print
+    }'
+}
+
+nginx_version_short() {
+  printf '%s' "$1" | awk '
+    {
+      if (match($0, /nginx\/[0-9][^ ]*/)) {
+        print "nginx " substr($0, RSTART + 6, RLENGTH - 6); exit
+      }
+      print
+    }'
+}
+
 print_summary() {
   local code="$1" status item nc_note=""
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
@@ -1495,11 +1536,10 @@ print_summary() {
   printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (LEMP) ==========='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
-  printf 'Web server : %s\n' "${NGINX_VERSION:-chưa xác định}"
+  printf 'Web server : %s\n' "$(nginx_version_short "${NGINX_VERSION:-chưa xác định}")"
   printf 'PHP        : %s\n' "${PHP_VERSION:-chưa xác định}"
-  printf 'Database   : %s\n' "${DB_VERSION:-chưa xác định}"
-  printf 'Redis      : %s\n' "${REDIS_VERSION:-chưa xác định}"
-  [[ -z "$CACHE_STATUS" ]] || printf 'Cache      : %s\n' "$CACHE_STATUS"
+  printf 'Database   : %s\n' "$(db_version_short "${DB_VERSION:-chưa xác định}")"
+  printf 'Redis      : %s\n' "$(cache_version_short "${REDIS_VERSION:-chưa xác định}")"
   if [[ -n "$NC_VERSION" && -n "$NC_LATEST" ]]; then
     if [[ "$NC_VERSION" == "$NC_LATEST" ]]; then
       nc_note=" (mới nhất)"
@@ -1510,19 +1550,24 @@ print_summary() {
   printf 'Nextcloud  : %s%s\n' "${NC_VERSION:-chưa xác định}" "$nc_note"
   printf 'Thư mục    : %s\n' "$NC_DIR"
   printf 'Dữ liệu    : %s\n' "$NC_DATA"
-  [[ -z "$S3_STATUS" ]] || printf 'S3 External: %s\n' "$S3_STATUS"
+  # Chỉ in khi đã gắn bucket; trạng thái "chưa cấu hình/thiếu biến" là nhiễu.
+  case "$S3_STATUS" in
+    "" | *"chưa cấu hình"* | *"thiếu:"*) ;;
+    *) printf 'S3 External: %s\n' "$S3_STATUS" ;;
+  esac
+  # URL, admin và mật khẩu đặt liền nhau để dễ lấy tự động từ log.
   if [[ -n "$SERVER_IP" ]]; then
     printf 'Địa chỉ    : http://%s' "$SERVER_IP"
     [[ "$NC_HTTP_PORT" == "80" ]] || printf ':%s' "$NC_HTTP_PORT"
     printf '\n'
   fi
-  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
-  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   if ((code == 0)); then
     printf 'Admin      : %s\n' "$ADMIN_USER"
     printf 'Mật khẩu   : %s\n' "$ADMIN_PASS"
     [[ -z "$CRED_FILE" ]] || printf 'Lưu tại    : %s\n' "$CRED_FILE"
   fi
+  printf 'HTTP port  : %s\n' "${NC_HTTP_PORT:-80}"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if ((${#STEP_TIMES[@]} > 0)); then
