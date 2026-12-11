@@ -524,7 +524,51 @@ write_gateway_credentials() {
   GATEWAY_CREDENTIAL_FILE="$file"
 }
 
-# Cài và khởi động Gateway service theo cơ chế chính thức của OpenClaw.
+# Kiểm tra systemd user manager (cần cho systemctl --user và Gateway service).
+user_manager_ready() {
+  systemctl --user show-environment >/dev/null 2>&1
+}
+
+# Phiên SSH/root có thể chưa có user manager hoặc /run/user/<uid>;
+# thiếu thì mọi lệnh systemctl --user đều thất bại.
+ensure_user_manager() {
+  local uid dir
+  local _attempt
+  uid="$(id -u)"
+  dir="${XDG_RUNTIME_DIR:-/run/user/$uid}"
+
+  if [[ ! -d "$dir" ]]; then
+    run_as_root install -d -m 0700 -o "$uid" -g "$(id -g)" "$dir" >/dev/null 2>&1 ||
+      run_as_root install -d -m 0700 "$dir" >/dev/null 2>&1 || true
+  fi
+  user_manager_ready && return 0
+
+  log "WARN" "systemd user manager chưa sẵn sàng; thử khởi động user@${uid}.service."
+  run_as_root systemctl start "user@${uid}.service" >/dev/null 2>&1 || true
+  for _attempt in {1..10}; do
+    if user_manager_ready; then
+      log "INFO" "systemd user manager đã sẵn sàng."
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# In trạng thái unit và log systemd để biết Gateway service chết vì lý do gì.
+gateway_service_diagnostics() {
+  log "INFO" "Chẩn đoán Gateway service:"
+  printf -- '--- openclaw gateway status ---\n'
+  { openclaw gateway status 2>&1 | head -n 40; } || true
+  printf -- '--- systemctl --user status ---\n'
+  { systemctl --user status 'openclaw*' --no-pager -l 2>&1 | head -n 40; } || true
+  printf -- '--- journalctl --user ---\n'
+  { journalctl --user -u 'openclaw*' -n 40 --no-pager 2>&1; } || true
+  printf -- '--- unit files ---\n'
+  { find "$HOME/.config/systemd/user" -maxdepth 1 -name '*.service' -printf '%f\n' 2>/dev/null | head -n 20; } || true
+}
+
+# Cài Gateway service theo cơ chế chính thức của OpenClaw.
 install_gateway_service() {
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   # Phiên SSH thường không có DBUS_SESSION_BUS_ADDRESS; thiếu nó thì systemctl --user
@@ -532,6 +576,8 @@ install_gateway_service() {
   if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "$XDG_RUNTIME_DIR/bus" ]]; then
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
   fi
+  ensure_user_manager ||
+    log "WARN" "Không bật được systemd user manager; Gateway có thể không khởi động."
   # Giữ service chạy sau khi đóng SSH (systemd user + linger).
   if command -v loginctl >/dev/null 2>&1; then
     run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
@@ -539,8 +585,33 @@ install_gateway_service() {
   fi
   openclaw gateway install --force ||
     die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
-  openclaw gateway start ||
-    die "Không khởi động được Gateway service."
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+# Khởi động Gateway; unit vừa ghi có thể mất một nhịp để systemd nhận,
+# nên thử lại vài lần trước khi báo lỗi.
+start_gateway_service() {
+  local attempt=1 out=""
+  while ((attempt <= 3)); do
+    if out="$(openclaw gateway start 2>&1)"; then
+      [[ -z "$out" ]] || printf '%s\n' "$out"
+      log "INFO" "Gateway service đã khởi động."
+      return 0
+    fi
+    # start báo lỗi nhưng cổng đã phản hồi: gateway cũ vẫn đang chạy.
+    if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
+      log "WARN" "openclaw gateway start trả lỗi nhưng Control UI đã phản hồi; tiếp tục."
+      [[ -z "$out" ]] || printf '%s\n' "$out" >&2
+      return 0
+    fi
+    log "WARN" "Khởi động Gateway thất bại (lần ${attempt}/3); thử lại sau 2 giây."
+    attempt=$((attempt + 1))
+    sleep 2
+  done
+
+  [[ -z "$out" ]] || printf '%s\n' "$out" >&2
+  gateway_service_diagnostics
+  die "Không khởi động được Gateway service sau 3 lần; xem chẩn đoán bên trên."
 }
 
 # Mở port Gateway trên firewall để Control UI truy cập được từ ngoài.
@@ -591,18 +662,20 @@ allow_gateway_firewall() {
 
 # Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
 verify_gateway() {
-  local status="" ok=0
-  for _ in {1..30}; do
+  local ok=0 i
+  for i in {1..60}; do
     if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
       ok=1
       break
     fi
+    if ((i % 15 == 0)); then
+      log "INFO" "Đang chờ Control UI phản hồi (${i}s)..."
+    fi
     sleep 1
   done
   if ((ok == 0)); then
-    status="$(openclaw gateway status 2>&1 || true)"
-    printf '%s\n' "$status" >&2
-    die "Control UI chưa phản hồi sau 30 giây; kiểm tra: openclaw gateway status."
+    gateway_service_diagnostics
+    die "Control UI chưa phản hồi sau 60 giây; kiểm tra: openclaw gateway status."
   fi
   log "INFO" "Control UI đã phản hồi: $GATEWAY_URL"
 
@@ -783,6 +856,7 @@ main() {
   run_step "Cấu hình Control UI" configure_gateway
   run_step "Lưu thông tin Control UI" write_gateway_credentials
   run_step "Cài Gateway service" install_gateway_service
+  run_step "Khởi động Gateway" start_gateway_service
   run_step "Mở port firewall" allow_gateway_firewall
   run_step "Xác minh Gateway" verify_gateway
 }

@@ -41,9 +41,10 @@ flowchart TD
     D --> E["Cài OpenClaw"]
     E --> F["Cấu hình Gateway"]
     F --> G["Cài Gateway service"]
-    G --> H["Mở port firewall"]
-    H --> I["Kiểm tra Control UI"]
-    I --> J["In tổng kết"]
+    G --> H["Khởi động Gateway (thử lại 3 lần)"]
+    H --> I["Mở port firewall"]
+    I --> J["Kiểm tra Control UI"]
+    J --> K["In tổng kết"]
 ```
 
 <a id="he-dieu-hanh"></a>
@@ -163,6 +164,13 @@ reverse proxy HTTPS/Tailscale.
 
 Khi chạy bằng `root`, Gateway service và file credentials thuộc tài khoản root.
 Nên chạy installer bằng user thường sẽ dùng OpenClaw lâu dài.
+
+Trước khi cài service, script đảm bảo systemd user manager và `XDG_RUNTIME_DIR`
+(`/run/user/<uid>`) tồn tại, tự set `DBUS_SESSION_BUS_ADDRESS` khi thiếu, rồi bật
+linger để Gateway chạy tiếp sau khi đóng SSH. Bước khởi động được thử lại 3 lần
+(unit vừa ghi có thể cần một nhịp để systemd nhận); nếu cổng `18789` đã phản hồi
+thì coi như thành công. Khi vẫn thất bại, log in thêm `openclaw gateway status`,
+`systemctl --user status`, `journalctl --user` và danh sách unit để biết nguyên nhân.
 
 <a id="kiem-tra-loi"></a>
 
