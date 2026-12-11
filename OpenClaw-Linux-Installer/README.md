@@ -41,8 +41,9 @@ flowchart TD
     D --> E["Cài OpenClaw"]
     E --> F["Cấu hình Gateway"]
     F --> G["Cài Gateway service"]
-    G --> H["Lưu credentials"]
-    H --> I["In tổng kết"]
+    G --> H["Mở port firewall"]
+    H --> I["Kiểm tra Control UI"]
+    I --> J["In tổng kết"]
 ```
 
 <a id="he-dieu-hanh"></a>
@@ -64,9 +65,13 @@ Script cũng có thể bootstrap `curl` bằng:
 
 OpenClaw hiện hỗ trợ Node.js 24.16.0+ hoặc 26.1.0+; nên dùng ít nhất 24.22.1 hoặc 26.12.1 để có các bản vá bảo mật.
 
-Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`. Nếu phiên bản hiện tại thấp
-hơn, script sẽ nâng cùng dòng LTS bằng NVM hoặc package manager hệ thống trước
-khi cài OpenClaw.
+Script bắt buộc mức vá `24.22.1+` hoặc `26.12.1+`:
+
+- Node đúng dòng 24/26 nhưng thiếu bản vá: script nâng cùng dòng bằng NVM
+  hoặc package manager.
+- Node ngoài dòng 24/26 (Ubuntu 26.04, Debian 13, CentOS Stream 9, AlmaLinux 10
+  mặc định cài Node 18–22): script để installer chính thức của OpenClaw cài
+  Node 24 LTS từ NodeSource, sau đó kiểm tra lại và báo lỗi rõ nếu vẫn chưa đạt.
 
 <a id="chay-mot-lenh"></a>
 
@@ -104,6 +109,8 @@ Mặc định script dùng:
 - Port Gateway: `18789`.
 - Bind: `lan` để có thể truy cập bằng IP máy chủ.
 - Auth: password ngẫu nhiên 48 ký tự hex.
+- Firewall: tự mở `TCP/<port>` trên UFW hoặc firewalld (tắt bằng
+  `OPENCLAW_OPEN_FIREWALL=0`).
 
 Có thể thay đổi trước khi chạy:
 
@@ -129,14 +136,30 @@ ssh -N -L 18789:127.0.0.1:18789 user@server
 
 Sau đó mở `http://127.0.0.1:18789/` trên máy cá nhân và nhập Gateway password
 được in trong tổng kết. Không mở port Gateway công khai nếu không cần; khi dùng
-`lan`, chỉ cho phép port đã chọn từ mạng tin cậy bằng firewall.
+`lan`, chỉ cho phép port đã chọn từ mạng tin cậy.
 
-Script không tự mở firewall. Nếu thật sự cần truy cập từ máy khác và đã hiểu rủi
-ro HTTP không mã hóa:
+Với `lan`, script tự mở firewall (UFW hoặc firewalld) và kiểm tra lại bằng cách
+gọi Control UI qua chính IP LAN. Nếu vẫn không truy cập được, tổng kết ghi rõ
+`Truy cập UI: CHƯA truy cập được...` — thường là security group của nhà cung cấp
+hoặc firewall ngoài chặn port. Muốn tự mở tay hoặc quản lý riêng:
 
 ```bash
+# Debian/Ubuntu
 sudo ufw allow 18789/tcp
+
+# CentOS Stream / AlmaLinux / Rocky
+sudo firewall-cmd --permanent --add-port=18789/tcp && sudo firewall-cmd --reload
 ```
+
+Tắt tự mở firewall:
+
+```bash
+export OPENCLAW_OPEN_FIREWALL=0
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
+```
+
+Control UI chạy HTTP không mã hóa; chỉ mở port trong LAN tin cậy hoặc đặt sau
+reverse proxy HTTPS/Tailscale.
 
 Khi chạy bằng `root`, Gateway service và file credentials thuộc tài khoản root.
 Nên chạy installer bằng user thường sẽ dùng OpenClaw lâu dài.
@@ -179,8 +202,10 @@ Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem 100 dòn
 Cuối mỗi lần chạy, script luôn in:
 
 - Trạng thái
-- Phiên bản Node.js, npm và OpenClaw
+- Hệ điều hành + kiến trúc, Node.js, npm, OpenClaw
+- Bản OpenClaw mới nhất trên npm để đối chiếu
 - Link Control UI, Gateway operator và Gateway password
+- Trạng thái firewall và kết quả kiểm tra Control UI qua IP LAN
 - Đường dẫn file credentials Control UI (`~/.openclaw/control-ui-credentials.txt`, quyền `600`)
 - Tổng thời gian (ms)
 - Thời gian từng bước trong log (ms)

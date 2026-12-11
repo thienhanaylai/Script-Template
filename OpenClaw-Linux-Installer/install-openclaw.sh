@@ -36,6 +36,7 @@ format_duration() {
 
 STARTED_AT="$(now_ms)"
 TARGET_VERSION="latest" # luôn cài bản mới nhất
+OPENCLAW_LATEST=""
 MIN_FREE_MB=768         # dung lượng trống tối thiểu
 WARN_MEMORY_MB=768      # cảnh báo khi RAM + swap thấp hơn
 GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
@@ -45,6 +46,9 @@ GATEWAY_URL=""
 GATEWAY_AUTH_MODE=""
 GATEWAY_SECRET=""
 GATEWAY_CREDENTIAL_FILE=""
+OPEN_FIREWALL="${OPENCLAW_OPEN_FIREWALL:-1}" # 1 = tự mở port Gateway
+FIREWALL_NOTE=""
+EXTERNAL_NOTE=""
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -138,6 +142,14 @@ preflight_environment() {
     armv6* | armv7*) die "Linux ARM 32-bit ($arch) không được OpenClaw/Node.js hỗ trợ." ;;
     *) log "WARN" "Kiến trúc $arch chưa được kiểm chứng." ;;
   esac
+
+  local pm
+  for pm in apt-get dnf yum pacman apk zypper; do
+    if command -v "$pm" >/dev/null 2>&1; then
+      log "INFO" "Package manager: $pm."
+      break
+    fi
+  done
 
   # Kiểm tra HOME và TMPDIR nếu chúng nằm trên filesystem khác nhau.
   check_space "HOME" "$HOME"
@@ -283,7 +295,7 @@ ensure_secure_node() {
     return 0
   fi
   if ((status == 2)); then
-    log "WARN" "Node.js $raw ngoài dòng hỗ trợ; installer chính thức sẽ xử lý."
+    log "INFO" "Node.js $raw ngoài dòng 24/26; installer chính thức sẽ cài Node 24 LTS."
     return 0
   fi
 
@@ -323,20 +335,34 @@ download_installer() {
 # ===== 7. Chạy installer chính thức =====
 # Cố định: npm, latest, verify, không prompt và không onboarding.
 install_openclaw() {
+  local rc=0
   log "INFO" "Cài OpenClaw $TARGET_VERSION (không prompt, không onboarding)."
+  OPENCLAW_LATEST="$(openclaw_latest_version)"
+  [[ -z "$OPENCLAW_LATEST" ]] ||
+    log "INFO" "OpenClaw mới nhất trên npm: $OPENCLAW_LATEST."
+  set +e
   OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" \
     --install-method npm \
     --version "$TARGET_VERSION" \
     --verify \
     --no-prompt \
     --no-onboard
+  rc=$?
+  set -e
+  if ((rc != 0)); then
+    printf '%s\n' '--- 40 dòng cuối output installer chính thức ---' >&2
+    tail -n 40 "$LOG_FILE" | sed 's/^/  /' >&2
+    die "Installer chính thức thất bại (exit=$rc); xem log: $LOG_FILE"
+  fi
 }
 
 # ===== 8. Xác minh sau cài đặt =====
 # Làm mới PATH sau khi installer tạo npm prefix hoặc binary mới.
 refresh_path() {
   local npm_prefix=""
-  export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${PATH}"
+  # Installer chính thức có thể cài Node vào $HOME/.openclaw/tools/node/bin
+  # (nhánh RPM có Node hệ thống liên kết SQLite cũ) và CLI vào $HOME/.openclaw/bin.
+  export PATH="${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/.openclaw/bin:${HOME}/.openclaw/tools/node/bin:${PATH}"
 
   if command -v npm >/dev/null 2>&1; then
     npm_prefix="$(npm prefix -g 2>/dev/null || true)"
@@ -350,7 +376,8 @@ refresh_path() {
 # Xác minh Node.js sau cài đặt.
 verify_node() {
   local raw status=0
-  command -v node >/dev/null 2>&1 || die "Không tìm thấy node sau cài đặt."
+  command -v node >/dev/null 2>&1 || refresh_path
+  command -v node >/dev/null 2>&1 || die "Không tìm thấy node sau cài đặt (đã kiểm tra \$HOME/.openclaw/tools/node/bin và npm prefix)."
 
   raw="$(node --version)"
   node_status "$raw" || status=$?
@@ -361,6 +388,11 @@ verify_node() {
   esac
 }
 
+# Phiên bản openclaw mới nhất trên npm (nếu đọc được).
+openclaw_latest_version() {
+  timeout 30 npm view openclaw version 2>/dev/null | tail -n 1 | tr -d '\r' || true
+}
+
 # Xác minh lệnh openclaw tồn tại và đọc được phiên bản.
 verify_openclaw() {
   local version
@@ -368,7 +400,12 @@ verify_openclaw() {
 
   version="$(openclaw --version)"
   [[ -n "$version" ]] || die "Lệnh openclaw --version không trả về kết quả."
+  OPENCLAW_LATEST="$(openclaw_latest_version)"
+  [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="không kiểm tra được"
   log "INFO" "OpenClaw hợp lệ: $version ($(command -v openclaw))"
+  if [[ "$OPENCLAW_LATEST" != "không kiểm tra được" && "$version" != "$OPENCLAW_LATEST" ]]; then
+    log "WARN" "OpenClaw đang cài $version nhưng npm có bản $OPENCLAW_LATEST; có thể chạy: npm i -g openclaw@latest"
+  fi
 }
 
 # Đọc lại secret đã lưu từ lần chạy trước để không đổi mật khẩu ngoài ý muốn.
@@ -428,6 +465,8 @@ validate_gateway_config() {
     loopback | lan | tailnet | auto) ;;
     *) die "OPENCLAW_GATEWAY_BIND không hợp lệ: $GATEWAY_BIND." ;;
   esac
+  [[ "$OPEN_FIREWALL" == "0" || "$OPEN_FIREWALL" == "1" ]] ||
+    die "OPENCLAW_OPEN_FIREWALL phải là 0 hoặc 1: $OPEN_FIREWALL."
 }
 
 # Cấu hình Gateway local và Control UI bằng config CLI chính thức.
@@ -488,6 +527,11 @@ write_gateway_credentials() {
 # Cài và khởi động Gateway service theo cơ chế chính thức của OpenClaw.
 install_gateway_service() {
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  # Phiên SSH thường không có DBUS_SESSION_BUS_ADDRESS; thiếu nó thì systemctl --user
+  # báo "Failed to connect to bus" và Gateway không cài được.
+  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "$XDG_RUNTIME_DIR/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+  fi
   # Giữ service chạy sau khi đóng SSH (systemd user + linger).
   if command -v loginctl >/dev/null 2>&1; then
     run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
@@ -499,19 +543,79 @@ install_gateway_service() {
     die "Không khởi động được Gateway service."
 }
 
+# Mở port Gateway trên firewall để Control UI truy cập được từ ngoài.
+allow_gateway_firewall() {
+  local ufw_status=""
+
+  if [[ "$OPEN_FIREWALL" != "1" ]]; then
+    FIREWALL_NOTE="đã tắt (OPENCLAW_OPEN_FIREWALL=0)"
+    log "INFO" "Bỏ qua mở firewall theo cấu hình."
+    return 0
+  fi
+  if [[ "$GATEWAY_BIND" == "loopback" ]]; then
+    FIREWALL_NOTE="không cần: chỉ bind loopback (dùng SSH tunnel)"
+    log "INFO" "Gateway chỉ bind loopback; không mở cổng."
+    return 0
+  fi
+
+  if command -v ufw >/dev/null 2>&1; then
+    ufw_status="$(run_as_root ufw status 2>/dev/null || true)"
+    if grep -qi '^Status: active' <<<"$ufw_status"; then
+      if run_as_root ufw allow "${GATEWAY_PORT}/tcp" >/dev/null 2>&1; then
+        FIREWALL_NOTE="đã mở TCP/${GATEWAY_PORT} trên UFW"
+        log "INFO" "${FIREWALL_NOTE}."
+      else
+        FIREWALL_NOTE="CHƯA mở được; chạy: sudo ufw allow ${GATEWAY_PORT}/tcp"
+        log "WARN" "Không mở được TCP/${GATEWAY_PORT} qua UFW."
+      fi
+      return 0
+    fi
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 &&
+    run_as_root firewall-cmd --state >/dev/null 2>&1; then
+    if run_as_root firewall-cmd --permanent --add-port="${GATEWAY_PORT}/tcp" >/dev/null 2>&1 &&
+      run_as_root firewall-cmd --reload >/dev/null 2>&1; then
+      FIREWALL_NOTE="đã mở TCP/${GATEWAY_PORT} trên firewalld"
+      log "INFO" "${FIREWALL_NOTE}."
+    else
+      FIREWALL_NOTE="CHƯA mở được; chạy: sudo firewall-cmd --permanent --add-port=${GATEWAY_PORT}/tcp && sudo firewall-cmd --reload"
+      log "WARN" "Không mở được TCP/${GATEWAY_PORT} qua firewalld."
+    fi
+    return 0
+  fi
+
+  FIREWALL_NOTE="không thấy UFW/firewalld đang bật; không cần mở"
+  log "INFO" "${FIREWALL_NOTE}."
+}
+
 # Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
 verify_gateway() {
-  local status=""
+  local status="" ok=0
   for _ in {1..30}; do
     if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
-      log "INFO" "Control UI đã phản hồi: $GATEWAY_URL"
-      return 0
+      ok=1
+      break
     fi
     sleep 1
   done
-  status="$(openclaw gateway status 2>&1 || true)"
-  printf '%s\n' "$status" >&2
-  die "Control UI chưa phản hồi sau 30 giây; kiểm tra: openclaw gateway status."
+  if ((ok == 0)); then
+    status="$(openclaw gateway status 2>&1 || true)"
+    printf '%s\n' "$status" >&2
+    die "Control UI chưa phản hồi sau 30 giây; kiểm tra: openclaw gateway status."
+  fi
+  log "INFO" "Control UI đã phản hồi: $GATEWAY_URL"
+
+  # Kiểm tra thêm qua IP LAN: loopback OK nhưng firewall/security group vẫn chặn.
+  if [[ "$GATEWAY_BIND" != "loopback" && "$GATEWAY_HOST" != "127.0.0.1" ]]; then
+    if curl -fsS --max-time 5 "http://${GATEWAY_HOST}:${GATEWAY_PORT}/" >/dev/null 2>&1; then
+      EXTERNAL_NOTE="truy cập được qua $GATEWAY_URL"
+      log "INFO" "Control UI truy cập được qua ${GATEWAY_URL}."
+    else
+      EXTERNAL_NOTE="CHƯA truy cập được qua $GATEWAY_URL; kiểm tra firewall/security group của nhà cung cấp cho TCP/${GATEWAY_PORT}"
+      log "WARN" "Control UI mới phản hồi trên loopback; nhiều khả năng firewall ngoài đang chặn TCP/${GATEWAY_PORT}."
+    fi
+  fi
 }
 
 # ===== 9. Đo thời gian từng bước =====
@@ -586,10 +690,12 @@ print_summary() {
 
   printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
   printf 'Trạng thái : %s\n' "$status"
-  printf 'Hệ điều hành: %s\n' "$(os_name)"
+  printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
   printf 'Node.js    : %s\n' "$(ver_or node node --version)"
   printf 'npm        : %s\n' "$(ver_or npm npm --version)"
   printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
+  printf 'Bản mới    : %s\n' "${OPENCLAW_LATEST:-không kiểm tra được}"
+  printf 'Yêu cầu    : Node 24.22.1+ hoặc 26.12.1+\n'
   if [[ -n "$GATEWAY_URL" ]]; then
     printf 'Control UI : %s\n' "$GATEWAY_URL"
     printf 'Tài khoản  : Gateway operator (không có username)\n'
@@ -605,6 +711,8 @@ print_summary() {
     if [[ -n "$GATEWAY_CREDENTIAL_FILE" ]]; then
       printf 'Lưu truy cập: %s\n' "$GATEWAY_CREDENTIAL_FILE"
     fi
+    [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+    [[ -z "$EXTERNAL_NOTE" ]] || printf 'Truy cập UI: %s\n' "$EXTERNAL_NOTE"
     if [[ "$GATEWAY_BIND" == loopback ]]; then
       printf 'Truy cập   : ssh -N -L %s:127.0.0.1:%s user@server\n' \
         "$GATEWAY_PORT" "$GATEWAY_PORT"
@@ -675,6 +783,7 @@ main() {
   run_step "Cấu hình Control UI" configure_gateway
   run_step "Lưu thông tin Control UI" write_gateway_credentials
   run_step "Cài Gateway service" install_gateway_service
+  run_step "Mở port firewall" allow_gateway_firewall
   run_step "Xác minh Gateway" verify_gateway
 }
 
