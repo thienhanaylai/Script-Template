@@ -26,6 +26,9 @@ now_ms() {
 # Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
 format_duration() {
   local ms="$1" tenths
+  if ((ms < 0)); then
+    ms=0
+  fi
   if ((ms < 1000)); then
     printf '%sms' "$ms"
     return
@@ -529,6 +532,11 @@ configure_gateway() {
   [[ -n "$GATEWAY_SECRET" ]] || die "Không tạo được Gateway secret."
 
   log "INFO" "Cấu hình Gateway Control UI tại $GATEWAY_URL ($GATEWAY_BIND)."
+  if [[ ! -f "$HOME/.openclaw/openclaw.json" ]]; then
+    # Lần cài đầu chưa có file; một lệnh CLI tạo file với giá trị mặc định.
+    log "INFO" "Chưa có openclaw.json; tạo bằng openclaw config set."
+    openclaw config set gateway.mode local
+  fi
   if apply_gateway_config_json && openclaw config validate; then
     log "INFO" "Đã ghi cấu hình Gateway vào openclaw.json."
     return 0
@@ -676,12 +684,16 @@ install_gateway_service() {
 # Khởi động Gateway; unit vừa ghi có thể mất một nhịp để systemd nhận,
 # nên thử lại vài lần trước khi báo lỗi.
 start_gateway_service() {
-  local attempt=1 out=""
+  local attempt=1 out="" units=""
 
   # systemctl start trả về ngay; `openclaw gateway start` còn chờ Gateway sẵn sàng
   # và cộng thêm ~9 giây khởi động CLI. verify_gateway đã tự chờ Control UI.
-  if command -v systemctl >/dev/null 2>&1 &&
-    systemctl --user list-unit-files 'openclaw*' 2>/dev/null | grep -q 'openclaw'; then
+  # Dùng command substitution thay pipeline: `... | grep -q` bị SIGPIPE (141)
+  # dưới pipefail nên điều kiện có thể sai ngẫu nhiên.
+  if command -v systemctl >/dev/null 2>&1; then
+    units="$(systemctl --user list-unit-files 'openclaw*' 2>/dev/null || true)"
+  fi
+  if [[ "$units" == *openclaw* ]]; then
     if systemctl --user start 'openclaw*'; then
       log "INFO" "Đã start Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
       return 0

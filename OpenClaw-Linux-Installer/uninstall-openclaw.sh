@@ -17,6 +17,9 @@ now_ms() {
 # Hiển thị ms dưới 1 giây; từ 1 giây trở lên làm tròn thành x.xs.
 format_duration() {
   local ms="$1" tenths
+  if ((ms < 0)); then
+    ms=0
+  fi
   if ((ms < 1000)); then
     printf '%sms' "$ms"
     return

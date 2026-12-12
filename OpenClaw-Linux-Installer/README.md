@@ -93,6 +93,10 @@ Gateway có thể đổi bằng biến môi trường:
 - Không hiện câu hỏi lựa chọn.
 - Không chạy onboarding.
 - Cài Gateway service bằng `openclaw gateway install`.
+- Ghi cấu hình Gateway thẳng vào `~/.openclaw/openclaw.json` rồi
+  `openclaw config validate` (thay cho 7 lệnh CLI, nhanh hơn ~30 giây).
+- Khởi động Gateway bằng `systemctl --user` và chờ Control UI phản hồi, không
+  chặn thêm thời gian chờ bên trong `openclaw gateway start`.
 - Chạy lại trên máy đã có OpenClaw: tự dừng Gateway cũ và chạy `openclaw doctor --fix`
   trước khi cập nhật, vì doctor không đọc được SQLite khi Gateway còn giữ database.
 - Dùng lại Gateway password đã lưu; nếu chưa có thì tạo mật khẩu ngẫu nhiên.
