@@ -259,11 +259,11 @@ run_openclaw_uninstall() {
 
   if command -v openclaw >/dev/null 2>&1; then
     command_prefix=(openclaw)
-  elif command -v npx >/dev/null 2>&1; then
-    command_prefix=(npx -y openclaw)
-    log "WARN" "Dùng npx vì OpenClaw CLI không có trong PATH."
   else
-    log "WARN" "Không có openclaw/npx; dọn service và state bằng tay."
+    # Không có CLI thì npx sẽ tải lại cả package (chậm, dễ lỗi) mà không cần:
+    # chỉ còn unit và state cần dọn, làm trực tiếp nhanh hơn.
+    log "INFO" "Không có openclaw trong PATH; dọn service và state trực tiếp."
+    stop_gateway_leftovers
     manual_cleanup_state
     return 0
   fi

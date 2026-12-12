@@ -361,7 +361,8 @@ install_openclaw() {
   [[ -z "$OPENCLAW_LATEST" ]] ||
     log "INFO" "OpenClaw mới nhất trên npm: $OPENCLAW_LATEST."
   set +e
-  OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" \
+  npm_config_fund=false npm_config_audit=false \
+    OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" \
     --install-method npm \
     --version "$TARGET_VERSION" \
     --verify \
@@ -421,9 +422,16 @@ openclaw_latest_version() {
   timeout 30 npm view openclaw version 2>/dev/null | tail -n 1 | tr -d '\r' || true
 }
 
+# Tách x.y.z khỏi chuỗi phiên bản: "OpenClaw 1.2.3 (abc)" -> "1.2.3".
+version_number() {
+  if [[ "$1" =~ ([0-9]+\.[0-9]+\.[0-9]+) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
 # Xác minh lệnh openclaw tồn tại và đọc được phiên bản.
 verify_openclaw() {
-  local version
+  local version inst_ver latest_ver
   command -v openclaw >/dev/null 2>&1 || die "Không tìm thấy lệnh openclaw sau cài đặt."
 
   version="$(openclaw --version)"
@@ -431,8 +439,11 @@ verify_openclaw() {
   [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="$(openclaw_latest_version)"
   [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="không kiểm tra được"
   log "INFO" "OpenClaw hợp lệ: $version ($(command -v openclaw))"
-  if [[ "$OPENCLAW_LATEST" != "không kiểm tra được" && "$version" != "$OPENCLAW_LATEST" ]]; then
-    log "WARN" "OpenClaw đang cài $version nhưng npm có bản $OPENCLAW_LATEST; có thể chạy: npm i -g openclaw@latest"
+
+  inst_ver="$(version_number "$version")"
+  latest_ver="$(version_number "$OPENCLAW_LATEST")"
+  if [[ -n "$inst_ver" && -n "$latest_ver" && "$inst_ver" != "$latest_ver" ]]; then
+    log "WARN" "OpenClaw $inst_ver nhưng npm có $latest_ver; chạy: npm i -g openclaw@latest"
   fi
 }
 
@@ -518,6 +529,13 @@ configure_gateway() {
   [[ -n "$GATEWAY_SECRET" ]] || die "Không tạo được Gateway secret."
 
   log "INFO" "Cấu hình Gateway Control UI tại $GATEWAY_URL ($GATEWAY_BIND)."
+  if apply_gateway_config_json && openclaw config validate; then
+    log "INFO" "Đã ghi cấu hình Gateway vào openclaw.json."
+    return 0
+  fi
+
+  # Fallback: mỗi lệnh CLI mất ~5 giây nhưng chắc chắn đi qua đúng schema.
+  log "WARN" "Không ghi trực tiếp được openclaw.json; dùng openclaw config set."
   openclaw config set gateway.mode local
   openclaw config set gateway.port "$GATEWAY_PORT"
   openclaw config set gateway.bind "$GATEWAY_BIND"
@@ -533,6 +551,45 @@ configure_gateway() {
 
   openclaw config validate ||
     die "Cấu hình Gateway không hợp lệ; chạy: openclaw config validate."
+}
+
+# Ghi cấu hình Gateway trực tiếp vào ~/.openclaw/openclaw.json, tránh 7 lần
+# khởi động CLI (~5 giây mỗi lần). Trả khác 0 để caller quay lại dùng CLI.
+apply_gateway_config_json() {
+  local cfg="$HOME/.openclaw/openclaw.json"
+  [[ -r "$cfg" ]] || return 1
+
+  # shellcheck disable=SC2016  # ${port} là template literal của JavaScript
+  OC_CFG="$cfg" OC_PORT="$GATEWAY_PORT" OC_BIND="$GATEWAY_BIND" \
+    OC_AUTH="$GATEWAY_AUTH_MODE" OC_SECRET="$GATEWAY_SECRET" \
+    node -e '
+const fs = require("fs");
+const file = process.env.OC_CFG;
+const cfg = JSON.parse(fs.readFileSync(file, "utf8"));
+const port = Number(process.env.OC_PORT);
+cfg.gateway = cfg.gateway || {};
+cfg.gateway.mode = "local";
+cfg.gateway.port = port;
+cfg.gateway.bind = process.env.OC_BIND;
+cfg.gateway.auth = cfg.gateway.auth || {};
+cfg.gateway.auth.mode = process.env.OC_AUTH;
+if (process.env.OC_AUTH === "token") {
+  cfg.gateway.auth.token = process.env.OC_SECRET;
+  delete cfg.gateway.auth.password;
+} else {
+  cfg.gateway.auth.password = process.env.OC_SECRET;
+  delete cfg.gateway.auth.token;
+}
+cfg.gateway.controlUi = cfg.gateway.controlUi || {};
+cfg.gateway.controlUi.enabled = true;
+if (Array.isArray(cfg.gateway.controlUi.allowedOrigins)) {
+  cfg.gateway.controlUi.allowedOrigins = [
+    `http://localhost:${port}`,
+    `http://127.0.0.1:${port}`,
+  ];
+}
+fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
+' 2>/dev/null || return 1
 }
 
 # Lưu thông tin truy cập trong file chỉ user hiện tại đọc được.
@@ -620,6 +677,18 @@ install_gateway_service() {
 # nên thử lại vài lần trước khi báo lỗi.
 start_gateway_service() {
   local attempt=1 out=""
+
+  # systemctl start trả về ngay; `openclaw gateway start` còn chờ Gateway sẵn sàng
+  # và cộng thêm ~9 giây khởi động CLI. verify_gateway đã tự chờ Control UI.
+  if command -v systemctl >/dev/null 2>&1 &&
+    systemctl --user list-unit-files 'openclaw*' 2>/dev/null | grep -q 'openclaw'; then
+    if systemctl --user start 'openclaw*'; then
+      log "INFO" "Đã start Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
+      return 0
+    fi
+    log "WARN" "systemctl --user start thất bại; thử openclaw gateway start."
+  fi
+
   while ((attempt <= 3)); do
     if out="$(openclaw gateway start 2>&1)"; then
       [[ -z "$out" ]] || printf '%s\n' "$out"
