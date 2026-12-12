@@ -145,6 +145,36 @@ Sau đó mở `http://127.0.0.1:18789/` trên máy cá nhân và nhập Gateway 
 được in trong tổng kết. Không mở port Gateway công khai nếu không cần; khi dùng
 `lan`, chỉ cho phép port đã chọn từ mạng tin cậy.
 
+Với `lan`, script tự thêm origin thật của Control UI
+(`http://<ip-lan>:<port>`) vào `gateway.controlUi.allowedOrigins`, nên không còn
+lỗi **“Nguồn gốc trình duyệt không được phép”** khi mở bằng IP máy chủ. Nếu dùng
+thêm domain/reverse proxy, khai báo trước khi chạy:
+
+```bash
+export OPENCLAW_ALLOWED_ORIGINS="https://ui.example.com,https://claw.example.com"
+```
+
+Mỗi origin phải đầy đủ scheme + host + port (nếu khác 80/443), không có dấu `/`
+ở cuối. Script giữ nguyên các origin bạn đã thêm tay trong `openclaw.json`.
+
+Lần đầu mở Control UI từ máy khác, OpenClaw yêu cầu ghép nối thiết bị. Nếu trình
+duyệt báo `pairing required` (hoặc `disconnected (1008)`), duyệt trên máy chủ:
+
+```bash
+openclaw devices list
+openclaw devices approve --latest
+```
+
+Với phiên bản cũ chỉ chấp nhận HTTP LAN khi tắt kiểm tra device identity, có thể
+bật chế độ tương thích (không khuyến nghị, chỉ dùng trong LAN tin cậy):
+
+```bash
+export OPENCLAW_ALLOW_INSECURE_UI=1
+```
+
+Cách an toàn nhất vẫn là HTTPS: Tailscale Serve (`openclaw gateway --tailscale serve`)
+hoặc reverse proxy có TLS, rồi khai báo origin `https://...` tương ứng.
+
 Với `lan`, script tự mở firewall (UFW hoặc firewalld) và kiểm tra lại bằng cách
 gọi Control UI qua chính IP LAN. Nếu vẫn không truy cập được, tổng kết ghi rõ
 `Truy cập UI: CHƯA truy cập được...` — thường là security group của nhà cung cấp
@@ -217,15 +247,12 @@ Nếu chưa nhận diện được nguyên nhân, script yêu cầu xem 100 dòn
 Cuối mỗi lần chạy, script luôn in:
 
 - Trạng thái
-- Hệ điều hành + kiến trúc, Node.js, npm, OpenClaw
-- Bản OpenClaw mới nhất trên npm để đối chiếu
-- Link Control UI, Gateway operator và Gateway password
+- Hệ điều hành + kiến trúc, Node.js, npm và phiên bản OpenClaw (kèm ghi chú `mới nhất`)
+- Link Control UI, Gateway operator, Gateway password, file credentials, HTTP port
 - Trạng thái firewall và kết quả kiểm tra Control UI qua IP LAN
-- Đường dẫn file credentials Control UI (`~/.openclaw/control-ui-credentials.txt`, quyền `600`)
-- Tổng thời gian (ms)
-- Thời gian từng bước trong log (ms)
-- Bước lỗi và lệnh lỗi (nếu có)
-- Đường dẫn file log
+- Hướng dẫn ghép nối thiết bị (LAN) hoặc SSH tunnel (loopback) và cảnh báo bảo mật
+- Tổng thời gian (ms) và chi tiết thời gian từng bước
+- Bước lỗi, lỗi, chẩn đoán và đường dẫn file log (nếu có)
 
 <a id="nguon-cai-dat"></a>
 

@@ -51,6 +51,13 @@ GATEWAY_AUTH_MODE=""
 GATEWAY_SECRET=""
 GATEWAY_CREDENTIAL_FILE=""
 OPEN_FIREWALL="${OPENCLAW_OPEN_FIREWALL:-1}" # 1 = tự mở port Gateway
+# Origin phụ cho Control UI (domain/reverse proxy), cách nhau bởi dấu phẩy hoặc khoảng trắng.
+EXTRA_ORIGINS="${OPENCLAW_ALLOWED_ORIGINS:-}"
+# Bind LAN + HTTP: trình duyệt không có WebCrypto nên OpenClaw yêu cầu ghép nối
+# thiết bị. 1 = bật chế độ tương thích cũ (tắt kiểm tra device auth) — chỉ dùng
+# khi thật sự cần, mặc định để 0 và duyệt thiết bị bằng `openclaw devices approve`.
+ALLOW_INSECURE_UI="${OPENCLAW_ALLOW_INSECURE_UI:-0}"
+GATEWAY_ALLOWED_ORIGINS=()
 FIREWALL_NOTE=""
 EXTERNAL_NOTE=""
 
@@ -510,13 +517,61 @@ validate_gateway_config() {
   esac
   [[ "$OPEN_FIREWALL" == "0" || "$OPEN_FIREWALL" == "1" ]] ||
     die "OPENCLAW_OPEN_FIREWALL phải là 0 hoặc 1: $OPEN_FIREWALL."
+  [[ "$ALLOW_INSECURE_UI" == "0" || "$ALLOW_INSECURE_UI" == "1" ]] ||
+    die "OPENCLAW_ALLOW_INSECURE_UI phải là 0 hoặc 1: $ALLOW_INSECURE_UI."
+  local origin
+  for origin in $EXTRA_ORIGINS; do
+    origin="${origin%,}"
+    [[ -z "$origin" || "$origin" =~ ^https?://[^/]+/?$ ]] ||
+      die "OPENCLAW_ALLOWED_ORIGINS phải là origin đầy đủ, vd https://ui.example.com: $origin."
+  done
+}
+
+# Danh sách origin Control UI được phép: localhost, IP LAN và origin tự đặt.
+# Không có dấu / ở cuối vì OpenClaw so khớp chính xác header Origin của trình duyệt.
+build_gateway_origins() {
+  local origin normalized
+  local -a list=(
+    "http://localhost:${GATEWAY_PORT}"
+    "http://127.0.0.1:${GATEWAY_PORT}"
+  )
+  if [[ "$GATEWAY_HOST" != "127.0.0.1" && "$GATEWAY_HOST" != "localhost" ]]; then
+    list+=("http://${GATEWAY_HOST}:${GATEWAY_PORT}")
+  fi
+  for origin in $EXTRA_ORIGINS; do
+    origin="${origin%,}"
+    origin="${origin%/}"
+    [[ -n "$origin" ]] || continue
+    list+=("$origin")
+  done
+
+  GATEWAY_ALLOWED_ORIGINS=()
+  for origin in "${list[@]}"; do
+    for normalized in "${GATEWAY_ALLOWED_ORIGINS[@]}"; do
+      [[ "$normalized" == "$origin" ]] && continue 2
+    done
+    GATEWAY_ALLOWED_ORIGINS+=("$origin")
+  done
+}
+
+# JSON array để truyền cho node hoặc `openclaw config set --strict-json`.
+gateway_origins_json() {
+  local origin sep=""
+  printf '['
+  for origin in "${GATEWAY_ALLOWED_ORIGINS[@]}"; do
+    printf '%s"%s"' "$sep" "$origin"
+    sep=","
+  done
+  printf ']'
 }
 
 # Cấu hình Gateway local và Control UI bằng config CLI chính thức.
 configure_gateway() {
+  EXTRA_ORIGINS="${EXTRA_ORIGINS//,/ }"
   validate_gateway_config
   GATEWAY_HOST="$(detect_gateway_host)"
   GATEWAY_URL="http://${GATEWAY_HOST}:${GATEWAY_PORT}/"
+  build_gateway_origins
 
   if [[ -n "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
     GATEWAY_AUTH_MODE="token"
@@ -533,6 +588,10 @@ configure_gateway() {
   [[ -n "$GATEWAY_SECRET" ]] || die "Không tạo được Gateway secret."
 
   log "INFO" "Cấu hình Gateway Control UI tại $GATEWAY_URL ($GATEWAY_BIND)."
+  log "INFO" "Origin Control UI được phép: ${GATEWAY_ALLOWED_ORIGINS[*]}."
+  if [[ "$ALLOW_INSECURE_UI" == "1" && "$GATEWAY_BIND" != "loopback" ]]; then
+    log "WARN" "HTTP LAN không có WebCrypto: đã tắt xác thực thiết bị (OPENCLAW_ALLOW_INSECURE_UI=0 để giữ). Dùng HTTPS/Tailscale nếu mở ra Internet."
+  fi
   if [[ ! -f "$HOME/.openclaw/openclaw.json" ]]; then
     # Lần cài đầu chưa có file; một lệnh CLI tạo file với giá trị mặc định.
     log "INFO" "Chưa có openclaw.json; tạo bằng openclaw config set."
@@ -557,6 +616,14 @@ configure_gateway() {
     openclaw config unset gateway.auth.token >/dev/null 2>&1 || true
   fi
   openclaw config set gateway.controlUi.enabled true
+  openclaw config set gateway.controlUi.allowedOrigins "$(gateway_origins_json)" --strict-json >/dev/null ||
+    log "WARN" "Không ghi được gateway.controlUi.allowedOrigins bằng CLI; thêm tay vào openclaw.json."
+  if [[ "$ALLOW_INSECURE_UI" == "1" && "$GATEWAY_BIND" != "loopback" ]]; then
+    openclaw config set gateway.controlUi.allowInsecureAuth true >/dev/null ||
+      log "WARN" "Không bật được allowInsecureAuth."
+    openclaw config set gateway.controlUi.dangerouslyDisableDeviceAuth true >/dev/null ||
+      log "WARN" "Không bật được dangerouslyDisableDeviceAuth; Control UI qua HTTP LAN có thể bị chặn."
+  fi
 
   openclaw config validate ||
     die "Cấu hình Gateway không hợp lệ; chạy: openclaw config validate."
@@ -571,6 +638,8 @@ apply_gateway_config_json() {
   # shellcheck disable=SC2016  # ${port} là template literal của JavaScript
   OC_CFG="$cfg" OC_PORT="$GATEWAY_PORT" OC_BIND="$GATEWAY_BIND" \
     OC_AUTH="$GATEWAY_AUTH_MODE" OC_SECRET="$GATEWAY_SECRET" \
+    OC_ORIGINS="$(gateway_origins_json)" \
+    OC_INSECURE="$([[ "$ALLOW_INSECURE_UI" == "1" && "$GATEWAY_BIND" != "loopback" ]] && echo 1 || echo 0)" \
     node -e '
 const fs = require("fs");
 const file = process.env.OC_CFG;
@@ -591,14 +660,28 @@ if (process.env.OC_AUTH === "token") {
 }
 cfg.gateway.controlUi = cfg.gateway.controlUi || {};
 cfg.gateway.controlUi.enabled = true;
-if (Array.isArray(cfg.gateway.controlUi.allowedOrigins)) {
-  cfg.gateway.controlUi.allowedOrigins = [
-    `http://localhost:${port}`,
-    `http://127.0.0.1:${port}`,
-  ];
+// Giữ origin người dùng đã thêm tay và bổ sung localhost + IP LAN.
+const origins = new Set(Array.isArray(cfg.gateway.controlUi.allowedOrigins) ? cfg.gateway.controlUi.allowedOrigins : []);
+for (const origin of JSON.parse(process.env.OC_ORIGINS || "[]")) origins.add(origin);
+cfg.gateway.controlUi.allowedOrigins = [...origins];
+if (process.env.OC_INSECURE === "1") {
+  cfg.gateway.controlUi.allowInsecureAuth = true;
+  cfg.gateway.controlUi.dangerouslyDisableDeviceAuth = true;
 }
 fs.writeFileSync(file, JSON.stringify(cfg, null, 2) + "\n");
 ' 2>/dev/null || return 1
+}
+
+# Đọc trực tiếp openclaw.json (không gọi CLI) để chắc origin LAN đã được cho phép.
+gateway_origin_allowed() {
+  local cfg="$HOME/.openclaw/openclaw.json"
+  [[ -r "$cfg" ]] || return 1
+  OC_CFG="$cfg" OC_ORIGIN="http://${GATEWAY_HOST}:${GATEWAY_PORT}" node -e '
+const fs = require("fs");
+const cfg = JSON.parse(fs.readFileSync(process.env.OC_CFG, "utf8"));
+const list = (cfg.gateway && cfg.gateway.controlUi && cfg.gateway.controlUi.allowedOrigins) || [];
+process.exit(list.includes(process.env.OC_ORIGIN) ? 0 : 1);
+' 2>/dev/null
 }
 
 # Lưu thông tin truy cập trong file chỉ user hiện tại đọc được.
@@ -789,6 +872,15 @@ verify_gateway() {
   fi
   log "INFO" "Control UI đã phản hồi: $GATEWAY_URL"
 
+  # Page HTML vẫn tải được dù origin bị chặn; kiểm tra allowlist trong config.
+  if [[ "$GATEWAY_BIND" != "loopback" ]]; then
+    if gateway_origin_allowed; then
+      log "INFO" "Origin ${GATEWAY_URL%/} đã nằm trong gateway.controlUi.allowedOrigins."
+    else
+      log "WARN" "Thiếu origin ${GATEWAY_URL%/} trong gateway.controlUi.allowedOrigins; Control UI sẽ báo \"Nguồn gốc trình duyệt không được phép\"."
+    fi
+  fi
+
   # Kiểm tra thêm qua IP LAN: loopback OK nhưng firewall/security group vẫn chặn.
   if [[ "$GATEWAY_BIND" != "loopback" && "$GATEWAY_HOST" != "127.0.0.1" ]]; then
     if curl -fsS --max-time 5 "http://${GATEWAY_HOST}:${GATEWAY_PORT}/" >/dev/null 2>&1; then
@@ -913,9 +1005,14 @@ print_summary() {
     if [[ "$GATEWAY_BIND" == loopback ]]; then
       printf 'Truy cập   : ssh -N -L %s:127.0.0.1:%s user@server\n' \
         "$GATEWAY_PORT" "$GATEWAY_PORT"
+    elif [[ "$ALLOW_INSECURE_UI" == "1" ]]; then
+      printf 'Bảo mật    : đã bật chế độ tương thích, tắt xác thực thiết bị cho LAN HTTP; dùng HTTPS/Tailscale khi mở ra Internet.\n'
     else
       printf 'Bảo mật    : HTTP không mã hóa; chỉ mở port %s trong LAN tin cậy hoặc đặt sau HTTPS/Tailscale.\n' \
         "$GATEWAY_PORT"
+    fi
+    if [[ "$GATEWAY_BIND" != loopback ]]; then
+      printf 'Ghép nối   : lần đầu mở UI: openclaw devices list && openclaw devices approve --latest\n'
     fi
     if ((EUID == 0)); then
       printf 'Lưu ý      : OpenClaw đang chạy bằng root; nên cài lại bằng user thường khi dùng lâu dài.\n'
