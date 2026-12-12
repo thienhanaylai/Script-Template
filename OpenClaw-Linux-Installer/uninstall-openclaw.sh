@@ -196,20 +196,6 @@ confirm_uninstall() {
     die "Đã hủy gỡ cài đặt."
 }
 
-repair_before_uninstall() {
-  if ! command -v openclaw >/dev/null 2>&1; then
-    log "WARN" "Không tìm thấy openclaw; bỏ qua doctor và sẽ dùng npx để cleanup."
-    return 0
-  fi
-
-  prepare_user_session
-  if timeout 120 openclaw doctor --fix --non-interactive; then
-    log "INFO" "OpenClaw doctor hoàn tất."
-  else
-    log "WARN" "OpenClaw doctor gặp lỗi; vẫn tiếp tục quy trình uninstall."
-  fi
-}
-
 # Phiên SSH/root thường thiếu user bus, khiến systemctl --user và bước teardown
 # Gateway của CLI thất bại dù service vẫn gỡ được bằng tay.
 prepare_user_session() {
@@ -424,11 +410,10 @@ run_step() {
 
   LAST_STEP="$name"
   started_at="$(now_ms)"
-  log "INFO" "Bắt đầu: ${name}"
 
   if "$@"; then
     elapsed=$(( $(now_ms) - started_at ))
-    log "INFO" "Hoàn tất: ${name} ($(format_duration "$elapsed"))"
+    log "INFO" "OK: ${name} ($(format_duration "$elapsed"))"
   else
     exit_code=$?
     elapsed=$(( $(now_ms) - started_at ))
@@ -436,7 +421,7 @@ run_step() {
       LAST_ERROR_LINE="${BASH_LINENO[0]:-không xác định}"
       LAST_ERROR_COMMAND="Bước thất bại: ${name} (exit=${exit_code})"
     fi
-    log "ERROR" "Thất bại: ${name} ($(format_duration "$elapsed"), exit=${exit_code})"
+    log "ERROR" "${name} thất bại: exit=${exit_code} ($(format_duration "$elapsed"))"
     return "$exit_code"
   fi
 }
@@ -534,10 +519,6 @@ main() {
   fi
 
   run_step "Xác nhận phạm vi gỡ cài đặt" confirm_uninstall
-
-  if [[ "$DRY_RUN" -eq 0 ]]; then
-    run_step "Chạy OpenClaw doctor" repair_before_uninstall
-  fi
 
   run_step "Gỡ Gateway và dữ liệu OpenClaw" run_openclaw_uninstall
   run_step "Gỡ OpenClaw CLI" remove_openclaw_cli

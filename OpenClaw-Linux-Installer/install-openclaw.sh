@@ -428,7 +428,7 @@ verify_openclaw() {
 
   version="$(openclaw --version)"
   [[ -n "$version" ]] || die "Lệnh openclaw --version không trả về kết quả."
-  OPENCLAW_LATEST="$(openclaw_latest_version)"
+  [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="$(openclaw_latest_version)"
   [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="không kiểm tra được"
   log "INFO" "OpenClaw hợp lệ: $version ($(command -v openclaw))"
   if [[ "$OPENCLAW_LATEST" != "không kiểm tra được" && "$version" != "$OPENCLAW_LATEST" ]]; then
@@ -518,10 +518,10 @@ configure_gateway() {
   [[ -n "$GATEWAY_SECRET" ]] || die "Không tạo được Gateway secret."
 
   log "INFO" "Cấu hình Gateway Control UI tại $GATEWAY_URL ($GATEWAY_BIND)."
-  openclaw config set gateway.mode local >/dev/null
-  openclaw config set gateway.port "$GATEWAY_PORT" >/dev/null
-  openclaw config set gateway.bind "$GATEWAY_BIND" >/dev/null
-  openclaw config set gateway.auth.mode "$GATEWAY_AUTH_MODE" >/dev/null
+  openclaw config set gateway.mode local
+  openclaw config set gateway.port "$GATEWAY_PORT"
+  openclaw config set gateway.bind "$GATEWAY_BIND"
+  openclaw config set gateway.auth.mode "$GATEWAY_AUTH_MODE"
   if [[ "$GATEWAY_AUTH_MODE" == token ]]; then
     openclaw config set gateway.auth.token "$GATEWAY_SECRET" >/dev/null
     openclaw config unset gateway.auth.password >/dev/null 2>&1 || true
@@ -529,9 +529,9 @@ configure_gateway() {
     openclaw config set gateway.auth.password "$GATEWAY_SECRET" >/dev/null
     openclaw config unset gateway.auth.token >/dev/null 2>&1 || true
   fi
-  openclaw config set gateway.controlUi.enabled true >/dev/null
+  openclaw config set gateway.controlUi.enabled true
 
-  openclaw config validate >/dev/null ||
+  openclaw config validate ||
     die "Cấu hình Gateway không hợp lệ; chạy: openclaw config validate."
 }
 
@@ -726,16 +726,15 @@ run_step() {
   shift
   LAST_STEP="$name"
   start="$(now_ms)"
-  log "INFO" "Bắt đầu: $name"
 
   if "$@"; then
     elapsed=$(( $(now_ms) - start ))
-    log "INFO" "Hoàn tất: $name ($(format_duration "$elapsed"))"
+    log "INFO" "OK: $name ($(format_duration "$elapsed"))"
   else
     code=$?
     elapsed=$(( $(now_ms) - start ))
-    log "ERROR" "Thất bại: $name ($(format_duration "$elapsed"), exit=$code)"
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
+    log "ERROR" "$name thất bại: exit=$code ($(format_duration "$elapsed"))"
     return "$code"
   fi
 }
