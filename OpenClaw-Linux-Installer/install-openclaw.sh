@@ -58,6 +58,9 @@ EXTRA_ORIGINS="${OPENCLAW_ALLOWED_ORIGINS:-}"
 # khi thật sự cần, mặc định để 0 và duyệt thiết bị bằng `openclaw devices approve`.
 ALLOW_INSECURE_UI="${OPENCLAW_ALLOW_INSECURE_UI:-0}"
 GATEWAY_ALLOWED_ORIGINS=()
+# Tự duyệt yêu cầu ghép nối thiết bị Control UI qua systemd user timer.
+AUTO_APPROVE="${OPENCLAW_AUTO_APPROVE:-1}"
+AUTO_APPROVE_NOTE=""
 FIREWALL_NOTE=""
 EXTERNAL_NOTE=""
 
@@ -519,6 +522,8 @@ validate_gateway_config() {
     die "OPENCLAW_OPEN_FIREWALL phải là 0 hoặc 1: $OPEN_FIREWALL."
   [[ "$ALLOW_INSECURE_UI" == "0" || "$ALLOW_INSECURE_UI" == "1" ]] ||
     die "OPENCLAW_ALLOW_INSECURE_UI phải là 0 hoặc 1: $ALLOW_INSECURE_UI."
+  [[ "$AUTO_APPROVE" == "0" || "$AUTO_APPROVE" == "1" ]] ||
+    die "OPENCLAW_AUTO_APPROVE phải là 0 hoặc 1: $AUTO_APPROVE."
   local origin
   for origin in $EXTRA_ORIGINS; do
     origin="${origin%,}"
@@ -763,6 +768,80 @@ install_gateway_service() {
   openclaw gateway install --force ||
     die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
   systemctl --user daemon-reload >/dev/null 2>&1 || true
+}
+
+# Tự duyệt thiết bị Control UI: timer systemd user chạy `openclaw devices approve
+# --latest` mỗi 15 giây, để trình duyệt từ máy khác kết nối mà không cần thao tác tay.
+install_device_auto_approve() {
+  local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  local wrapper="$HOME/.openclaw/auto-approve-devices.sh"
+  local cli="" env_path=""
+
+  if [[ "$AUTO_APPROVE" != "1" ]]; then
+    AUTO_APPROVE_NOTE="đã tắt (OPENCLAW_AUTO_APPROVE=0)"
+    log "INFO" "Bỏ qua tự duyệt thiết bị theo cấu hình."
+    return 0
+  fi
+  if [[ "$GATEWAY_BIND" == "loopback" ]]; then
+    AUTO_APPROVE_NOTE="không cần: kết nối localhost được tự duyệt"
+    log "INFO" "Gateway chỉ bind loopback; không cần timer tự duyệt."
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    AUTO_APPROVE_NOTE="không bật được: thiếu systemctl"
+    log "WARN" "Không có systemctl; không bật được tự duyệt thiết bị."
+    return 0
+  fi
+  cli="$(command -v openclaw || true)"
+  if [[ -z "$cli" ]] || ! command -v node >/dev/null 2>&1; then
+    AUTO_APPROVE_NOTE="không bật được: thiếu openclaw/node trong PATH"
+    log "WARN" "Không tìm thấy openclaw hoặc node; bỏ qua tự duyệt thiết bị."
+    return 0
+  fi
+
+  # Service chạy bằng PATH tối thiểu của systemd, nên ghi sẵn đường dẫn tuyệt đối.
+  env_path="$(dirname "$cli"):$(dirname "$(command -v node)"):$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.openclaw/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+  mkdir -p "$(dirname "$wrapper")" "$unit_dir"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'export PATH=%q\n' "$env_path"
+    printf 'exec %q devices approve --latest >/dev/null 2>&1 || true\n' "$cli"
+  } >"$wrapper" || die "Không ghi được $wrapper."
+  chmod 700 "$wrapper"
+
+  cat >"${unit_dir}/openclaw-auto-approve.service" <<'EOF'
+[Unit]
+Description=Approve pending OpenClaw Control UI pairing requests
+
+[Service]
+Type=oneshot
+ExecStart=%h/.openclaw/auto-approve-devices.sh
+Nice=10
+EOF
+  cat >"${unit_dir}/openclaw-auto-approve.timer" <<'EOF'
+[Unit]
+Description=Run OpenClaw device auto-approval every 15 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=15s
+AccuracySec=1s
+Unit=openclaw-auto-approve.service
+
+[Install]
+WantedBy=timers.target
+EOF
+
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if systemctl --user enable --now openclaw-auto-approve.timer >/dev/null 2>&1; then
+    AUTO_APPROVE_NOTE="đã bật (thiết bị mới được duyệt trong ~15s)"
+    log "INFO" "${AUTO_APPROVE_NOTE}."
+  else
+    AUTO_APPROVE_NOTE="CHƯA bật được; chạy tay: systemctl --user enable --now openclaw-auto-approve.timer"
+    log "WARN" "Không bật được timer tự duyệt thiết bị."
+  fi
+  # Duyệt ngay yêu cầu đang chờ, phòng trường hợp trình duyệt đã kết nối trước đó.
+  timeout 30 "$cli" devices approve --latest >/dev/null 2>&1 || true
 }
 
 # Khởi động Gateway; unit vừa ghi có thể mất một nhịp để systemd nhận,
@@ -1014,6 +1093,7 @@ print_summary() {
     if [[ "$GATEWAY_BIND" != loopback ]]; then
       printf 'Ghép nối   : lần đầu mở UI: openclaw devices list && openclaw devices approve --latest\n'
     fi
+    [[ -z "$AUTO_APPROVE_NOTE" ]] || printf 'Tự duyệt   : %s\n' "$AUTO_APPROVE_NOTE"
     if ((EUID == 0)); then
       printf 'Lưu ý      : OpenClaw đang chạy bằng root; nên cài lại bằng user thường khi dùng lâu dài.\n'
     fi
@@ -1087,6 +1167,7 @@ main() {
   run_step "Lưu thông tin Control UI" write_gateway_credentials
   run_step "Cài Gateway service" install_gateway_service
   run_step "Khởi động Gateway" start_gateway_service
+  run_step "Bật tự duyệt thiết bị" install_device_auto_approve
   run_step "Mở port firewall" allow_gateway_firewall
   run_step "Xác minh Gateway" verify_gateway
 }

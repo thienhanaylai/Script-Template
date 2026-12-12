@@ -165,6 +165,23 @@ openclaw devices list
 openclaw devices approve --latest
 ```
 
+Script tự động hoá bước này bằng systemd user timer
+`openclaw-auto-approve.timer`: mỗi 15 giây chạy `openclaw devices approve --latest`,
+nên trình duyệt mới kết nối được trong vòng ~15 giây mà không cần thao tác tay.
+Tắt tự duyệt (khuyến nghị nếu máy chủ mở ra Internet):
+
+```bash
+export OPENCLAW_AUTO_APPROVE=0
+```
+
+Timer này chỉ duyệt *yêu cầu ghép nối*; vẫn cần đúng Gateway password/token để
+đăng nhập. Kiểm tra hoặc gỡ timer:
+
+```bash
+systemctl --user status openclaw-auto-approve.timer
+systemctl --user disable --now openclaw-auto-approve.timer
+```
+
 Với phiên bản cũ chỉ chấp nhận HTTP LAN khi tắt kiểm tra device identity, có thể
 bật chế độ tương thích (không khuyến nghị, chỉ dùng trong LAN tin cậy):
 
@@ -251,6 +268,7 @@ Cuối mỗi lần chạy, script luôn in:
 - Link Control UI, Gateway operator, Gateway password, file credentials, HTTP port
 - Trạng thái firewall và kết quả kiểm tra Control UI qua IP LAN
 - Hướng dẫn ghép nối thiết bị (LAN) hoặc SSH tunnel (loopback) và cảnh báo bảo mật
+- Trạng thái tự duyệt thiết bị Control UI (timer systemd user, 15 giây/lần)
 - Tổng thời gian (ms) và chi tiết thời gian từng bước
 - Bước lỗi, lỗi, chẩn đoán và đường dẫn file log (nếu có)
 
