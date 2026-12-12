@@ -93,6 +93,8 @@ Gateway có thể đổi bằng biến môi trường:
 - Không hiện câu hỏi lựa chọn.
 - Không chạy onboarding.
 - Cài Gateway service bằng `openclaw gateway install`.
+- Chạy lại trên máy đã có OpenClaw: tự dừng Gateway cũ và chạy `openclaw doctor --fix`
+  trước khi cập nhật, vì doctor không đọc được SQLite khi Gateway còn giữ database.
 - Dùng lại Gateway password đã lưu; nếu chưa có thì tạo mật khẩu ngẫu nhiên.
 - In URL Control UI, thông tin operator và password sau khi cài.
 - Tự lưu log vào thư mục mặc định.
@@ -180,7 +182,8 @@ Trước khi tải gói, script kiểm tra:
 
 - `HOME`, thư mục state và thư mục tạm có tồn tại và ghi được.
 - Kiến trúc CPU; Linux ARM 32-bit bị từ chối, x64 và ARM64 được hỗ trợ.
-- Dung lượng trống tại `HOME` và `TMPDIR` (mặc định yêu cầu ít nhất `768 MB`).
+- Dung lượng trống tại `HOME` (tối thiểu `768 MB`); nếu `TMPDIR` nằm trên
+  filesystem khác thì chỉ cần `256 MB`, tránh chặn nhầm khi `/tmp` là tmpfs nhỏ.
 - RAM khả dụng cộng swap (cảnh báo nếu thấp hơn `768 MB`).
 - Quyền ghi npm global prefix.
 - Linux musl/Alpine để cảnh báo về kiểm tra Node.js/SQLite bổ sung.

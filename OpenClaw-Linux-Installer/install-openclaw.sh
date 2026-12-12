@@ -37,7 +37,8 @@ format_duration() {
 STARTED_AT="$(now_ms)"
 TARGET_VERSION="latest" # luôn cài bản mới nhất
 OPENCLAW_LATEST=""
-MIN_FREE_MB=768         # dung lượng trống tối thiểu
+MIN_FREE_MB=768         # dung lượng trống tối thiểu cho HOME
+MIN_TMP_MB=256          # TMPDIR chỉ cần chỗ cho npm/curl giải nén tạm
 WARN_MEMORY_MB=768      # cảnh báo khi RAM + swap thấp hơn
 GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
 GATEWAY_BIND="${OPENCLAW_GATEWAY_BIND:-lan}"
@@ -108,15 +109,15 @@ os_name() {
   fi
 }
 
-# Dừng nếu filesystem chứa đường dẫn không đủ MIN_FREE_MB.
+# Dừng nếu filesystem chứa đường dẫn không đủ dung lượng trống.
 check_space() {
-  local label="$1" mb
-  mb="$(df -Pk "$2" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"
+  local label="$1" path="$2" min="${3:-$MIN_FREE_MB}" mb
+  mb="$(df -Pk "$path" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }')"
   [[ "$mb" =~ ^[0-9]+$ ]] || {
     log "WARN" "Không đọc được dung lượng trống của ${label}."
     return 0
   }
-  ((mb >= MIN_FREE_MB)) || die "${label} chỉ còn ${mb} MB; cần tối thiểu ${MIN_FREE_MB} MB."
+  ((mb >= min)) || die "${label} chỉ còn ${mb} MB; cần tối thiểu ${min} MB."
   log "INFO" "Dung lượng trống ${label}: ${mb} MB"
 }
 
@@ -155,7 +156,7 @@ preflight_environment() {
   check_space "HOME" "$HOME"
   if [[ "$(df -P "$HOME" 2>/dev/null | awk 'NR == 2 { print $1 }')" != \
     "$(df -P "$tmp" 2>/dev/null | awk 'NR == 2 { print $1 }')" ]]; then
-    check_space "TMPDIR" "$tmp"
+    check_space "TMPDIR" "$tmp" "$MIN_TMP_MB"
   fi
 
   # RAM + swap thấp dễ khiến npm bị hệ thống dừng giữa chừng.
@@ -333,9 +334,28 @@ download_installer() {
 }
 
 # ===== 7. Chạy installer chính thức =====
+# Dừng Gateway của bản cài cũ: doctor --fix trong installer chính thức
+# không migrate/đọc được SQLite khi Gateway còn giữ database.
+stop_existing_gateway() {
+  local out=""
+  command -v openclaw >/dev/null 2>&1 || return 0
+  log "INFO" "Thấy OpenClaw đã cài; dừng Gateway cũ trước khi cập nhật."
+  out="$(timeout 60 openclaw gateway stop 2>&1 || true)"
+  [[ -z "$out" ]] || log "INFO" "Gateway cũ: $(printf '%s' "$out" | head -n 1)"
+
+  # Chỉ chạy doctor khi có state cũ; lỗi ở đây không chặn, installer chính thức sẽ thử lại.
+  if [[ -d "${OPENCLAW_HOME:-$HOME/.openclaw}" ]]; then
+    out="$(timeout 120 openclaw doctor --fix 2>&1 || true)"
+    if grep -Eiq 'doctor failed|failed to|error' <<<"$out"; then
+      log "WARN" "openclaw doctor --fix báo lỗi trên state cũ; installer chính thức sẽ chạy lại."
+    fi
+  fi
+}
+
 # Cố định: npm, latest, verify, không prompt và không onboarding.
 install_openclaw() {
   local rc=0
+  stop_existing_gateway
   log "INFO" "Cài OpenClaw $TARGET_VERSION (không prompt, không onboarding)."
   OPENCLAW_LATEST="$(openclaw_latest_version)"
   [[ -z "$OPENCLAW_LATEST" ]] ||
@@ -352,6 +372,14 @@ install_openclaw() {
   if ((rc != 0)); then
     printf '%s\n' '--- 40 dòng cuối output installer chính thức ---' >&2
     tail -n 40 "$LOG_FILE" | sed 's/^/  /' >&2
+    # Máy đã có đúng bản OpenClaw: lỗi thường đến từ "doctor --fix" trên state cũ,
+    # CLI vẫn dùng được nên tiếp tục cấu hình Gateway thay vì bỏ cả lần cài.
+    local installed=""
+    installed="$(openclaw --version 2>/dev/null || true)"
+    if [[ -n "$installed" && -n "$OPENCLAW_LATEST" && "$installed" == *"$OPENCLAW_LATEST"* ]]; then
+      log "WARN" "Installer chính thức lỗi nhưng OpenClaw $installed đã có sẵn; tiếp tục cấu hình Gateway."
+      return 0
+    fi
     die "Installer chính thức thất bại (exit=$rc); xem log: $LOG_FILE"
   fi
 }
