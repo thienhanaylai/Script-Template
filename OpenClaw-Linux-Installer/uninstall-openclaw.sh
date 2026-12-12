@@ -235,14 +235,12 @@ stop_gateway_leftovers() {
     timeout 60 openclaw gateway stop >/dev/null 2>&1 || true
   fi
   if command -v systemctl >/dev/null 2>&1; then
-    timeout 60 systemctl --user disable --now openclaw-auto-approve.timer >/dev/null 2>&1 || true
     timeout 60 systemctl --user disable --now 'openclaw*' >/dev/null 2>&1 || true
   fi
   pkill -f 'openclaw.*gateway' >/dev/null 2>&1 || true
 
   if [[ -d "$units" ]]; then
-    rm -f "${units}"/openclaw*.service "${units}"/openclaw*.socket \
-      "${units}"/openclaw*.timer 2>/dev/null || true
+    rm -f "${units}"/openclaw*.service "${units}"/openclaw*.socket 2>/dev/null || true
   fi
   run_as_root rm -f /etc/systemd/system/openclaw*.service 2>/dev/null || true
   if command -v systemctl >/dev/null 2>&1; then
