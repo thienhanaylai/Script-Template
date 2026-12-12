@@ -202,10 +202,60 @@ repair_before_uninstall() {
     return 0
   fi
 
-  if openclaw doctor --fix --non-interactive; then
+  prepare_user_session
+  if timeout 120 openclaw doctor --fix --non-interactive; then
     log "INFO" "OpenClaw doctor hoàn tất."
   else
     log "WARN" "OpenClaw doctor gặp lỗi; vẫn tiếp tục quy trình uninstall."
+  fi
+}
+
+# Phiên SSH/root thường thiếu user bus, khiến systemctl --user và bước teardown
+# Gateway của CLI thất bại dù service vẫn gỡ được bằng tay.
+prepare_user_session() {
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" && -S "$XDG_RUNTIME_DIR/bus" ]]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+  fi
+  return 0
+}
+
+# Dừng Gateway và unit còn sót; mọi lỗi đều bỏ qua vì đây là bước dọn dẹp.
+stop_gateway_leftovers() {
+  local units="${HOME}/.config/systemd/user"
+
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
+  prepare_user_session
+
+  if command -v openclaw >/dev/null 2>&1; then
+    timeout 60 openclaw gateway stop >/dev/null 2>&1 || true
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    timeout 60 systemctl --user disable --now 'openclaw*' >/dev/null 2>&1 || true
+  fi
+  pkill -f 'openclaw.*gateway' >/dev/null 2>&1 || true
+
+  if [[ -d "$units" ]]; then
+    rm -f "${units}"/openclaw*.service "${units}"/openclaw*.socket 2>/dev/null || true
+  fi
+  run_as_root rm -f /etc/systemd/system/openclaw*.service 2>/dev/null || true
+  if command -v systemctl >/dev/null 2>&1; then
+    timeout 30 systemctl --user daemon-reload >/dev/null 2>&1 || true
+    timeout 30 run_as_root systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+# Dọn state/workspace khi CLI từ chối vì teardown service thất bại.
+manual_cleanup_state() {
+  local state="${OPENCLAW_HOME:-$HOME/.openclaw}"
+
+  [[ "$DRY_RUN" -eq 1 ]] && return 0
+  [[ "$KEEP_DATA" -eq 1 ]] && return 0
+  if [[ -e "$state" ]]; then
+    if [[ -x "$state/tools/node/bin/node" ]]; then
+      log "WARN" "Node.js user-space trong $state/tools/node cũng bị xoá theo state."
+    fi
+    rm -rf -- "$state" && log "INFO" "Đã xoá state/workspace: $state"
   fi
 }
 
@@ -218,45 +268,85 @@ run_openclaw_uninstall() {
     scopes+=(--state --workspace)
   fi
 
+  # Dừng Gateway trước để CLI không bị kẹt vì service còn giữ database.
+  stop_gateway_leftovers
+
   if command -v openclaw >/dev/null 2>&1; then
     command_prefix=(openclaw)
   elif command -v npx >/dev/null 2>&1; then
     command_prefix=(npx -y openclaw)
     log "WARN" "Dùng npx vì OpenClaw CLI không có trong PATH."
   else
-    die "Không tìm thấy openclaw hoặc npx để gỡ service và dữ liệu an toàn."
+    log "WARN" "Không có openclaw/npx; dọn service và state bằng tay."
+    manual_cleanup_state
+    return 0
   fi
 
   args=(uninstall "${scopes[@]}")
   if [[ "$DRY_RUN" -eq 1 ]]; then
     args+=(--dry-run)
-  else
-    args+=(--yes --non-interactive)
+    "${command_prefix[@]}" "${args[@]}" ||
+      log "WARN" "CLI uninstall (dry-run) trả lỗi."
+    return 0
   fi
 
-  "${command_prefix[@]}" "${args[@]}"
+  args+=(--yes --non-interactive)
+  if timeout 300 "${command_prefix[@]}" "${args[@]}"; then
+    log "INFO" "CLI đã gỡ Gateway service và dữ liệu."
+    return 0
+  fi
+
+  # CLI từ chối khi teardown service lỗi (thiếu user bus, unit kẹt...).
+  # Không để lỗi này chặn phần còn lại: dọn service + state bằng tay.
+  log "WARN" "CLI uninstall thất bại; dọn Gateway service và state bằng tay."
+  stop_gateway_leftovers
+  manual_cleanup_state
+  return 0
 }
 
 remove_openclaw_cli() {
+  local npm_prefix="" root="" bin="" removed=0
+
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "INFO" "[dry-run] Sẽ chạy: npm rm -g openclaw"
     return 0
   fi
 
-  if ! command -v npm >/dev/null 2>&1; then
-    command -v openclaw >/dev/null 2>&1 &&
-      die "Không tìm thấy npm để gỡ OpenClaw CLI."
-    log "WARN" "npm và openclaw đều không có trong PATH; coi như CLI đã được gỡ."
-    return 0
-  fi
-
-  if npm list -g --depth=0 openclaw >/dev/null 2>&1; then
-    npm rm -g openclaw
+  if command -v npm >/dev/null 2>&1; then
+    npm_prefix="$(npm prefix -g 2>/dev/null || true)"
+    if npm list -g --depth=0 openclaw >/dev/null 2>&1; then
+      npm rm -g openclaw ||
+        log "WARN" "npm rm -g openclaw thất bại; sẽ xoá tay phần còn lại."
+    else
+      log "WARN" "Không tìm thấy package openclaw trong npm global."
+    fi
+    hash -r
   else
-    log "WARN" "Không tìm thấy package openclaw trong npm global."
+    log "WARN" "Không có npm trong PATH; xoá CLI còn sót bằng tay."
   fi
 
+  # Fallback: npm có thể bỏ sót binary/symlink hoặc node_modules trên máy đã
+  # gỡ dở; dọn nốt để lần chạy sau không thấy openclaw trong PATH.
+  for bin in "$HOME/.openclaw/bin/openclaw" \
+    "${npm_prefix:+$npm_prefix/bin/openclaw}" \
+    /usr/local/bin/openclaw /usr/bin/openclaw; do
+    [[ -n "$bin" ]] || continue
+    [[ -e "$bin" || -L "$bin" ]] || continue
+    if run_as_root rm -f -- "$bin"; then
+      log "INFO" "Đã xoá binary: $bin"
+      removed=1
+    fi
+  done
+  for root in "${npm_prefix:+$npm_prefix/lib/node_modules}" \
+    /usr/local/lib/node_modules /usr/lib/node_modules; do
+    [[ -n "$root" && -d "$root/openclaw" ]] || continue
+    if run_as_root rm -rf -- "$root/openclaw"; then
+      log "INFO" "Đã xoá package: $root/openclaw"
+      removed=1
+    fi
+  done
   hash -r
+  ((removed == 0)) || log "INFO" "Đã dọn phần còn lại của OpenClaw CLI."
 }
 
 remove_nodejs() {

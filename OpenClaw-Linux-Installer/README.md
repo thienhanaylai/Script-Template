@@ -247,6 +247,12 @@ Script `uninstall-openclaw.sh` mặc định:
 4. Gỡ OpenClaw CLI bằng npm.
 5. Giữ lại Node.js để tránh ảnh hưởng ứng dụng khác.
 
+Trước khi gỡ, script dừng Gateway cũ và đảm bảo `XDG_RUNTIME_DIR`/user bus để
+`openclaw uninstall` không bị kẹt vì service còn giữ database. Nếu CLI vẫn từ chối
+(`gateway service teardown failed`), script tự `systemctl --user disable --now`,
+xoá unit `openclaw*.service`, xoá state rồi **vẫn gỡ CLI** — npm trước, sau đó xoá
+nốt binary và thư mục `node_modules/openclaw` nếu npm bỏ sót.
+
 Chạy từ thư mục repository:
 
 ```bash
