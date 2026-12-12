@@ -60,6 +60,7 @@ WORK_DIR=""
 UPSTREAM=""
 LAST_STEP="Khởi tạo"
 LAST_ERROR=""
+STEP_TIMES=()
 
 # ===== 2. Ghi log và báo lỗi =====
 # In một dòng log có thời gian, cấp độ và nội dung.
@@ -810,10 +811,12 @@ run_step() {
 
   if "$@"; then
     elapsed=$(( $(now_ms) - start ))
+    STEP_TIMES+=("$name|$elapsed")
     log "INFO" "OK: $name ($(format_duration "$elapsed"))"
   else
     code=$?
     elapsed=$(( $(now_ms) - start ))
+    STEP_TIMES+=("$name|$elapsed")
     [[ -n "$LAST_ERROR" ]] || LAST_ERROR="Bước thất bại: $name (exit=$code)"
     log "ERROR" "$name thất bại: exit=$code ($(format_duration "$elapsed"))"
     return "$code"
@@ -864,35 +867,48 @@ HINTS
   ((found)) || printf 'Gợi ý      : Xem 100 dòng log cuối để xác định nguyên nhân.\n'
 }
 
+# Rút gọn "OpenClaw 2026.12.10 (0f68edc)" thành "2026.12.10".
+openclaw_version_short() {
+  local raw="$1"
+  if [[ "$raw" == OpenClaw\ * ]]; then
+    raw="${raw#OpenClaw }"
+    printf '%s' "${raw%% *}"
+    return 0
+  fi
+  printf '%s' "$raw"
+}
+
 # In báo cáo cuối: trạng thái, phiên bản, thời gian, log và chẩn đoán.
 print_summary() {
-  local code="$1" status
+  local code="$1" status item oc_ver oc_note=""
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
-  printf '\n%s\n' '================= KẾT QUẢ CÀI ĐẶT ================='
+  oc_ver="$(openclaw_version_short "$(ver_or openclaw openclaw --version)")"
+  if [[ -n "$OPENCLAW_LATEST" && "$OPENCLAW_LATEST" != "không kiểm tra được" ]]; then
+    if [[ "$oc_ver" == "$OPENCLAW_LATEST" ]]; then
+      oc_note=" (mới nhất)"
+    else
+      oc_note=" (mới nhất: $OPENCLAW_LATEST)"
+    fi
+  fi
+
+  printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (OpenClaw) ==========='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
   printf 'Node.js    : %s\n' "$(ver_or node node --version)"
   printf 'npm        : %s\n' "$(ver_or npm npm --version)"
-  printf 'OpenClaw   : %s\n' "$(ver_or openclaw openclaw --version)"
-  printf 'Bản mới    : %s\n' "${OPENCLAW_LATEST:-không kiểm tra được}"
-  printf 'Yêu cầu    : Node 24.22.1+ hoặc 26.12.1+\n'
-  if [[ -n "$GATEWAY_URL" ]]; then
-    printf 'Control UI : %s\n' "$GATEWAY_URL"
-    printf 'Tài khoản  : Gateway operator (không có username)\n'
-    if [[ -n "$GATEWAY_SECRET" ]]; then
-      printf 'Mật khẩu   : %s\n' "$GATEWAY_SECRET"
-    fi
-  fi
-  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
-  printf 'Log        : %s\n' "$LOG_FILE"
-
+  printf 'OpenClaw   : %s%s\n' "$oc_ver" "$oc_note"
+  # URL, tài khoản, mật khẩu và file credentials đặt liền nhau để dễ lấy tự động.
+  [[ -z "$GATEWAY_URL" ]] || printf 'Control UI : %s\n' "$GATEWAY_URL"
   if ((code == 0)); then
-    printf 'Onboarding : Không chạy\n'
-    if [[ -n "$GATEWAY_CREDENTIAL_FILE" ]]; then
-      printf 'Lưu truy cập: %s\n' "$GATEWAY_CREDENTIAL_FILE"
-    fi
-    [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+    printf 'Tài khoản  : Gateway operator\n'
+    [[ -z "$GATEWAY_SECRET" ]] || printf 'Mật khẩu   : %s\n' "$GATEWAY_SECRET"
+    [[ -z "$GATEWAY_CREDENTIAL_FILE" ]] ||
+      printf 'Lưu tại    : %s\n' "$GATEWAY_CREDENTIAL_FILE"
+  fi
+  printf 'HTTP port  : %s\n' "$GATEWAY_PORT"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+  if ((code == 0)); then
     [[ -z "$EXTERNAL_NOTE" ]] || printf 'Truy cập UI: %s\n' "$EXTERNAL_NOTE"
     if [[ "$GATEWAY_BIND" == loopback ]]; then
       printf 'Truy cập   : ssh -N -L %s:127.0.0.1:%s user@server\n' \
@@ -904,7 +920,16 @@ print_summary() {
     if ((EUID == 0)); then
       printf 'Lưu ý      : OpenClaw đang chạy bằng root; nên cài lại bằng user thường khi dùng lâu dài.\n'
     fi
-  else
+  fi
+  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
+  printf 'Log        : %s\n' "$LOG_FILE"
+  if ((${#STEP_TIMES[@]} > 0)); then
+    printf 'Chi tiết   :\n'
+    for item in "${STEP_TIMES[@]}"; do
+      printf '  - %s: %s\n' "${item%|*}" "$(format_duration "${item##*|}")"
+    done
+  fi
+  if ((code != 0)); then
     printf 'Bước lỗi   : %s\n' "$LAST_STEP"
     [[ -z "$LAST_ERROR" ]] || printf 'Lỗi        : %s\n' "$LAST_ERROR"
     printf 'Xem log    : tail -n 100 %q\n' "$LOG_FILE"
@@ -914,7 +939,7 @@ print_summary() {
       tail -n 20 "$LOG_FILE" | sed 's/^/  /'
     fi
   fi
-  printf '%s\n' '======================================================='
+  printf '%s\n' '=================================================='
 }
 
 # ===== 11. Trap và luồng chính =====
