@@ -245,11 +245,12 @@ Installer được lưu tạm, ghi SHA-256 vào log để truy vết, sau đó b
 
 Script `uninstall-openclaw.sh` mặc định:
 
-1. Chạy `openclaw doctor --fix`.
-2. Gỡ Gateway service.
-3. Xóa state, cấu hình và workspace.
-4. Gỡ OpenClaw CLI bằng npm.
-5. Giữ lại Node.js để tránh ảnh hưởng ứng dụng khác.
+1. Gỡ Gateway service.
+2. Xóa state, cấu hình và workspace.
+3. Gỡ OpenClaw CLI bằng npm.
+4. Giữ lại Node.js để tránh ảnh hưởng ứng dụng khác.
+5. Đóng cổng Gateway trên firewall (UFW/firewalld) — chỉ xoá rule
+   `TCP/<port>` do installer mở, không tắt firewall.
 
 Trước khi gỡ, script dừng Gateway cũ và đảm bảo `XDG_RUNTIME_DIR`/user bus để
 `openclaw uninstall` không bị kẹt vì service còn giữ database. Nếu CLI vẫn từ chối
@@ -279,6 +280,12 @@ Script yêu cầu nhập chính xác `UNINSTALL` trước khi xóa. Các chế �
 
 # Gỡ service và CLI nhưng giữ state/workspace
 ./uninstall-openclaw.sh --keep-data
+
+# Giữ nguyên rule firewall (mặc định script đóng cổng Gateway)
+./uninstall-openclaw.sh --keep-firewall
+
+# Đổi cổng Gateway cần đóng (mặc định 18789)
+OPENCLAW_GATEWAY_PORT=19000 ./uninstall-openclaw.sh --yes
 
 # Không hỏi xác nhận
 ./uninstall-openclaw.sh --yes

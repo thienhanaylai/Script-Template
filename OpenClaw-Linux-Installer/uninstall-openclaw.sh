@@ -33,6 +33,9 @@ KEEP_DATA="${OPENCLAW_UNINSTALL_KEEP_DATA:-0}"
 REMOVE_NODE="${OPENCLAW_UNINSTALL_REMOVE_NODE:-0}"
 ASSUME_YES="${OPENCLAW_UNINSTALL_YES:-0}"
 DRY_RUN="${OPENCLAW_UNINSTALL_DRY_RUN:-0}"
+KEEP_FIREWALL="${OPENCLAW_UNINSTALL_KEEP_FIREWALL:-0}"
+GATEWAY_PORT="${OPENCLAW_GATEWAY_PORT:-18789}"
+FIREWALL_NOTE=""
 LOG_DIR="${OPENCLAW_UNINSTALL_LOG_DIR:-}"
 LOG_FILE=""
 LAST_STEP="Khởi tạo"
@@ -52,6 +55,7 @@ Mặc định:
 
 Tùy chọn:
   --keep-data      Chỉ gỡ Gateway service và CLI; giữ state/workspace
+  --keep-firewall  Không đóng cổng Gateway trên UFW/firewalld
   --remove-node    Gỡ cả Node.js sau khi gỡ OpenClaw (có thể ảnh hưởng ứng dụng khác)
   --yes, -y        Không hỏi xác nhận
   --dry-run        Chỉ hiện kế hoạch, không xóa hoặc gỡ cài đặt
@@ -59,6 +63,8 @@ Tùy chọn:
 
 Biến môi trường tương đương:
   OPENCLAW_UNINSTALL_KEEP_DATA=0|1
+  OPENCLAW_UNINSTALL_KEEP_FIREWALL=0|1
+  OPENCLAW_GATEWAY_PORT
   OPENCLAW_UNINSTALL_REMOVE_NODE=0|1
   OPENCLAW_UNINSTALL_YES=0|1
   OPENCLAW_UNINSTALL_DRY_RUN=0|1
@@ -88,6 +94,10 @@ parse_args() {
         KEEP_DATA=1
         shift
         ;;
+      --keep-firewall)
+        KEEP_FIREWALL=1
+        shift
+        ;;
       --remove-node)
         REMOVE_NODE=1
         shift
@@ -114,6 +124,11 @@ parse_args() {
 
   [[ "$KEEP_DATA" =~ ^[01]$ ]] ||
     die "OPENCLAW_UNINSTALL_KEEP_DATA chỉ nhận 0 hoặc 1."
+  [[ "$KEEP_FIREWALL" =~ ^[01]$ ]] ||
+    die "OPENCLAW_UNINSTALL_KEEP_FIREWALL chỉ nhận 0 hoặc 1."
+  if [[ ! "$GATEWAY_PORT" =~ ^[0-9]+$ ]] || ((GATEWAY_PORT < 1 || GATEWAY_PORT > 65535)); then
+    die "OPENCLAW_GATEWAY_PORT phải là số từ 1 đến 65535: $GATEWAY_PORT."
+  fi
   [[ "$REMOVE_NODE" =~ ^[01]$ ]] ||
     die "OPENCLAW_UNINSTALL_REMOVE_NODE chỉ nhận 0 hoặc 1."
   [[ "$ASSUME_YES" =~ ^[01]$ ]] ||
@@ -388,6 +403,62 @@ remove_nodejs() {
   hash -r
 }
 
+close_firewall_port() {
+  local port="$GATEWAY_PORT"
+  local ufw_state=""
+
+  if [[ "$KEEP_FIREWALL" -eq 1 ]]; then
+    FIREWALL_NOTE="giữ nguyên (--keep-firewall)"
+    log "INFO" "Giữ nguyên rule firewall cho TCP/${port}."
+    return 0
+  fi
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    FIREWALL_NOTE="mô phỏng: sẽ đóng TCP/${port}"
+    log "INFO" "Mô phỏng: sẽ đóng TCP/${port} trên firewall."
+    return 0
+  fi
+
+  if command -v ufw >/dev/null 2>&1; then
+    ufw_state="$(run_as_root ufw status 2>/dev/null || true)"
+    if [[ "$ufw_state" == *"Status: active"* ]]; then
+      if [[ "$ufw_state" == *"${port}/tcp"* ]]; then
+        if run_as_root ufw delete allow "${port}/tcp" >/dev/null 2>&1; then
+          FIREWALL_NOTE="đã đóng TCP/${port} trên UFW"
+          log "INFO" "Đã đóng TCP/${port} trên UFW."
+        else
+          FIREWALL_NOTE="CHƯA đóng được TCP/${port} trên UFW"
+          log "WARN" "Không đóng được TCP/${port} trên UFW; chạy tay: sudo ufw delete allow ${port}/tcp"
+        fi
+      else
+        FIREWALL_NOTE="UFW đang bật, không có rule TCP/${port}"
+        log "INFO" "UFW đang bật nhưng không có rule TCP/${port}."
+      fi
+      return 0
+    fi
+  fi
+
+  if command -v firewall-cmd >/dev/null 2>&1 && run_as_root firewall-cmd --state >/dev/null 2>&1; then
+    if run_as_root firewall-cmd --query-port="${port}/tcp" >/dev/null 2>&1; then
+      if run_as_root firewall-cmd --permanent --remove-port="${port}/tcp" >/dev/null 2>&1 &&
+        run_as_root firewall-cmd --reload >/dev/null 2>&1; then
+        FIREWALL_NOTE="đã đóng TCP/${port} trên firewalld"
+        log "INFO" "Đã đóng TCP/${port} trên firewalld."
+      else
+        FIREWALL_NOTE="CHƯA đóng được TCP/${port} trên firewalld"
+        log "WARN" "Không đóng được TCP/${port} trên firewalld; chạy tay: sudo firewall-cmd --permanent --remove-port=${port}/tcp && sudo firewall-cmd --reload"
+      fi
+    else
+      FIREWALL_NOTE="firewalld đang bật, không có rule TCP/${port}"
+      log "INFO" "firewalld đang bật nhưng không có rule TCP/${port}."
+    fi
+    return 0
+  fi
+
+  FIREWALL_NOTE="không thấy UFW/firewalld đang bật"
+  log "INFO" "Không thấy UFW/firewalld đang bật; không có rule cần đóng."
+}
+
 verify_uninstall() {
   local openclaw_path=""
 
@@ -404,6 +475,10 @@ verify_uninstall() {
   fi
 
   log "INFO" "Không còn tìm thấy lệnh openclaw trong PATH."
+
+  if [[ "$KEEP_FIREWALL" -ne 1 && "$FIREWALL_NOTE" == CHƯA* ]]; then
+    log "WARN" "Cổng TCP/${GATEWAY_PORT} có thể vẫn mở: ${FIREWALL_NOTE}."
+  fi
 }
 
 run_step() {
@@ -461,6 +536,7 @@ print_summary() {
   printf 'Hệ điều hành: %s\n' "$(os_name)"
   printf 'OpenClaw   : %s\n' "$openclaw_result"
   printf 'Node.js    : %s\n' "$node_result"
+  [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
   printf 'Thời gian  : %s\n' "$(format_duration "$elapsed")"
   printf 'Log        : %s\n' "$LOG_FILE"
 
@@ -526,6 +602,7 @@ main() {
   run_step "Gỡ Gateway và dữ liệu OpenClaw" run_openclaw_uninstall
   run_step "Gỡ OpenClaw CLI" remove_openclaw_cli
   run_step "Xử lý Node.js" remove_nodejs
+  run_step "Đóng port firewall" close_firewall_port
   run_step "Kiểm tra kết quả" verify_uninstall
 }
 
