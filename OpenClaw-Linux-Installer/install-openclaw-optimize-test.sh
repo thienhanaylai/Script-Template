@@ -12,6 +12,10 @@
 #   - Lần cài đầu tạo openclaw.json rỗng rồi ghi trực tiếp, bỏ 1 lần CLI (~5s).
 #   - apt-get update chỉ chạy một lần cho cả lượt cài.
 #   - Đọc node/npm/openclaw --version một lần rồi dùng lại cho tổng kết.
+#   - Node đã đạt chuẩn thì cài thẳng bằng npm (bỏ preamble của installer chính
+#     thức); lỗi thì quay lại installer chính thức. Tắt bằng OPENCLAW_DIRECT_NPM=0.
+#   - Chi tiết ghi thêm thời gian cài npm, cài Gateway service và chờ Control UI.
+#   - Chờ Control UI 0.5 giây/lần trong 10 giây đầu.
 # Chưa dùng cho production; so sánh timing với bản chính trước khi thay.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
@@ -85,6 +89,9 @@ NPM_VERSION_FULL=""
 OPENCLAW_VERSION_FULL=""
 # Bỏ --verify của installer chính thức: script đã tự verify CLI + Control UI.
 UPSTREAM_VERIFY="${OPENCLAW_UPSTREAM_VERIFY:-0}"
+# Node đã đạt chuẩn thì cài thẳng bằng npm, bỏ phần preamble của installer chính
+# thức; lỗi thì quay lại installer chính thức.
+DIRECT_NPM="${OPENCLAW_DIRECT_NPM:-1}"
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -422,19 +429,43 @@ stop_existing_gateway() {
 
 # Cố định: npm, latest, không prompt và không onboarding.
 install_openclaw() {
-  local rc=0
+  local rc=0 t0=""
   local -a args=(--install-method npm --version "$TARGET_VERSION" --no-prompt --no-onboard)
   stop_existing_gateway
   log "INFO" "Cài OpenClaw $TARGET_VERSION (không prompt, không onboarding)."
   OPENCLAW_LATEST="$(wait_latest_version)"
   [[ -z "$OPENCLAW_LATEST" ]] ||
     log "INFO" "OpenClaw mới nhất trên npm: $OPENCLAW_LATEST."
-  # Installer chính thức tự chạy verify_installation (openclaw --version + gateway
-  # status/start). Script này đã verify CLI và Control UI ở các bước sau nên bỏ
-  # --verify để không chạy lại phần đó; đặt OPENCLAW_UPSTREAM_VERIFY=1 để bật lại.
+
+  # Node đã đạt chuẩn thì cài thẳng bằng npm (đúng lệnh mà installer chính thức
+  # chạy ở bước cuối) để bỏ phần dò OS/mật độ build tools/Node của nó.
+  # Lỗi bất kỳ thì quay lại installer chính thức, nên không mất tính năng.
+  if [[ "$DIRECT_NPM" == "1" ]] && command -v npm >/dev/null 2>&1 &&
+    node_status "$(node --version 2>/dev/null || true)"; then
+    log "INFO" "Node đã đạt chuẩn; cài trực tiếp: npm install -g openclaw@${TARGET_VERSION}."
+    t0="$(now_ms)"
+    set +e
+    npm_config_fund=false npm_config_audit=false npm_config_progress=false \
+      npm install -g --no-fund --no-audit --loglevel=error \
+      "openclaw@${TARGET_VERSION}" >"$WORK_DIR/npm-direct.log" 2>&1
+    rc=$?
+    set -e
+    mark_time "Cài OpenClaw: npm tải + cài" "$t0"
+    if ((rc == 0)); then
+      log "INFO" "npm đã cài xong openclaw@${TARGET_VERSION}."
+      return 0
+    fi
+    log "WARN" "npm cài trực tiếp lỗi (exit=$rc); quay lại installer chính thức."
+    tail -n 20 "$WORK_DIR/npm-direct.log" 2>/dev/null | sed 's/^/  /' || true
+  fi
+
+  # Installer chính thức tự chạy verify_installation (openclaw --version +
+  # gateway status/start). Script này đã tự verify CLI và Control UI nên bỏ
+  # --verify; đặt OPENCLAW_UPSTREAM_VERIFY=1 để bật lại.
   if [[ "$UPSTREAM_VERIFY" == "1" ]]; then
     args+=(--verify)
   fi
+
   set +e
   npm_config_fund=false npm_config_audit=false npm_config_progress=false \
     npm_config_update_notifier=false \
@@ -837,6 +868,7 @@ gateway_service_diagnostics() {
 
 # Cài Gateway service theo cơ chế chính thức của OpenClaw.
 install_gateway_service() {
+  local t0=""
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   # Phiên SSH thường không có DBUS_SESSION_BUS_ADDRESS; thiếu nó thì systemctl --user
   # báo "Failed to connect to bus" và Gateway không cài được.
@@ -850,8 +882,10 @@ install_gateway_service() {
     run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
       log "WARN" "Không bật được linger; Gateway có thể dừng khi đóng phiên SSH."
   fi
+  t0="$(now_ms)"
   openclaw gateway install --force ||
     die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
+  mark_time "Gateway: cài service" "$t0"
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 }
 
@@ -945,17 +979,20 @@ allow_gateway_firewall() {
 
 # Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
 verify_gateway() {
-  local ok=0 i
-  for i in {1..60}; do
+  local ok=0 i t0
+  # 20 lần đầu chờ 0.5 giây (Gateway thường sẵn sàng sau ~1-2 giây).
+  t0="$(now_ms)"
+  for i in {1..70}; do
     if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
       ok=1
       break
     fi
     if ((i % 15 == 0)); then
-      log "INFO" "Đang chờ Control UI phản hồi (${i}s)..."
+      log "INFO" "Đang chờ Control UI phản hồi (lần thử ${i})..."
     fi
-    sleep 1
+    if ((i <= 20)); then sleep 0.5; else sleep 1; fi
   done
+  mark_time "Gateway: chờ Control UI" "$t0"
   if ((ok == 0)); then
     gateway_service_diagnostics
     die "Control UI chưa phản hồi sau 60 giây; kiểm tra: openclaw gateway status."
@@ -1001,6 +1038,12 @@ run_step() {
     log "ERROR" "$name thất bại: exit=$code ($(format_duration "$elapsed"))"
     return "$code"
   fi
+}
+
+# Ghi thời gian của bước con vào danh sách Chi tiết mà không đổi LAST_STEP.
+mark_time() {
+  local name="$1" start="$2"
+  STEP_TIMES+=("$name|$(( $(now_ms) - start ))")
 }
 
 # ===== 10. Chẩn đoán lỗi và báo cáo =====
