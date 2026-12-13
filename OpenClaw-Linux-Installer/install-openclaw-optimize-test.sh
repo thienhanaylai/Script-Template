@@ -16,6 +16,9 @@
 #     thức); lỗi thì quay lại installer chính thức. Tắt bằng OPENCLAW_DIRECT_NPM=0.
 #   - Chi tiết ghi thêm thời gian cài npm, cài Gateway service và chờ Control UI.
 #   - Chờ Control UI 0.5 giây/lần trong 10 giây đầu.
+#   - Mở firewall chạy nền, song song với cài/khởi động Gateway.
+#   - OPENCLAW_SKIP_IF_CURRENT=1: máy đã đúng bản mới nhất thì bỏ npm install và
+#     dùng lại systemd unit (chỉ restart), phù hợp khi cài lại/khôi phục.
 # Chưa dùng cho production; so sánh timing với bản chính trước khi thay.
 #
 #   curl -fsSL --proto '=https' --tlsv1.2 \
@@ -92,6 +95,13 @@ UPSTREAM_VERIFY="${OPENCLAW_UPSTREAM_VERIFY:-0}"
 # Node đã đạt chuẩn thì cài thẳng bằng npm, bỏ phần preamble của installer chính
 # thức; lỗi thì quay lại installer chính thức.
 DIRECT_NPM="${OPENCLAW_DIRECT_NPM:-1}"
+# Chạy lại trên máy đã cài đúng bản: bỏ npm install và dùng lại systemd unit.
+SKIP_IF_CURRENT="${OPENCLAW_SKIP_IF_CURRENT:-0}"
+GATEWAY_RESTART=0
+GATEWAY_UNIT_MARKER="$HOME/.openclaw/.installer-unit-version"
+# Firewall chạy nền song song với bước cài Gateway service.
+FIREWALL_PID=""
+FIREWALL_NOTE_FILE=""
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -436,6 +446,17 @@ install_openclaw() {
   OPENCLAW_LATEST="$(wait_latest_version)"
   [[ -z "$OPENCLAW_LATEST" ]] ||
     log "INFO" "OpenClaw mới nhất trên npm: $OPENCLAW_LATEST."
+
+  # Chạy lại trên máy đã đúng bản: bỏ hẳn npm install (phần tốn thời gian nhất).
+  if [[ "$SKIP_IF_CURRENT" == "1" ]] && command -v openclaw >/dev/null 2>&1; then
+    local current="" latest_num=""
+    current="$(version_number "$(openclaw --version 2>/dev/null || true)")"
+    latest_num="$(version_number "$OPENCLAW_LATEST")"
+    if [[ -n "$current" && -n "$latest_num" && "$current" == "$latest_num" ]]; then
+      log "INFO" "OpenClaw $current đã là bản mới nhất; bỏ bước cài npm."
+      return 0
+    fi
+  fi
 
   # Node đã đạt chuẩn thì cài thẳng bằng npm (đúng lệnh mà installer chính thức
   # chạy ở bước cuối) để bỏ phần dò OS/mật độ build tools/Node của nó.
@@ -882,10 +903,23 @@ install_gateway_service() {
     run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
       log "WARN" "Không bật được linger; Gateway có thể dừng khi đóng phiên SSH."
   fi
+  # Dùng lại unit đã tạo bởi đúng phiên bản OpenClaw đang cài: bỏ 6-12 giây CLI.
+  if [[ "$SKIP_IF_CURRENT" == "1" && -n "$OPENCLAW_VERSION_FULL" && -r "$GATEWAY_UNIT_MARKER" ]] &&
+    compgen -G "$HOME/.config/systemd/user/openclaw*.service" >/dev/null; then
+    local marker=""
+    marker="$(cat "$GATEWAY_UNIT_MARKER" 2>/dev/null || true)"
+    if [[ "$marker" == "$OPENCLAW_VERSION_FULL" ]]; then
+      log "INFO" "Dùng lại Gateway service đã tạo cho $marker."
+      GATEWAY_RESTART=1
+      return 0
+    fi
+  fi
+
   t0="$(now_ms)"
   openclaw gateway install --force ||
     die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
   mark_time "Gateway: cài service" "$t0"
+  printf '%s\n' "$OPENCLAW_VERSION_FULL" >"$GATEWAY_UNIT_MARKER" 2>/dev/null || true
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 }
 
@@ -902,11 +936,14 @@ start_gateway_service() {
     units="$(systemctl --user list-unit-files 'openclaw*' 2>/dev/null || true)"
   fi
   if [[ "$units" == *openclaw* ]]; then
-    if systemctl --user start 'openclaw*'; then
-      log "INFO" "Đã start Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
+    # Dùng lại unit đã có: restart để nạp config mới thay vì start (no-op).
+    local action="start"
+    [[ "$GATEWAY_RESTART" == "1" ]] && action="restart"
+    if systemctl --user "$action" 'openclaw*'; then
+      log "INFO" "Đã $action Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
       return 0
     fi
-    log "WARN" "systemctl --user start thất bại; thử openclaw gateway start."
+    log "WARN" "systemctl --user $action thất bại; thử openclaw gateway start."
   fi
 
   while ((attempt <= 3)); do
@@ -975,6 +1012,28 @@ allow_gateway_firewall() {
 
   FIREWALL_NOTE="không thấy UFW/firewalld đang bật; không cần mở"
   log "INFO" "${FIREWALL_NOTE}."
+}
+
+# Mở firewall ở nền để chạy song song với bước cài/khởi động Gateway.
+start_firewall_async() {
+  FIREWALL_NOTE_FILE="$(mktemp "${TMPDIR:-/tmp}/openclaw-firewall.XXXXXX")"
+  (
+    allow_gateway_firewall
+    printf '%s' "$FIREWALL_NOTE" >"$FIREWALL_NOTE_FILE"
+  ) &
+  FIREWALL_PID=$!
+}
+
+# Chờ firewall nền xong và lấy lại ghi chú cho phần tổng kết.
+wait_firewall_async() {
+  [[ -n "$FIREWALL_PID" ]] || return 0
+  wait "$FIREWALL_PID" 2>/dev/null || true
+  FIREWALL_PID=""
+  if [[ -s "$FIREWALL_NOTE_FILE" ]]; then
+    FIREWALL_NOTE="$(cat "$FIREWALL_NOTE_FILE")"
+  fi
+  rm -f -- "$FIREWALL_NOTE_FILE"
+  FIREWALL_NOTE_FILE=""
 }
 
 # Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
@@ -1178,6 +1237,7 @@ on_exit() {
   [[ -z "$DOWNLOAD_PID" ]] || kill "$DOWNLOAD_PID" 2>/dev/null || true
   [[ -z "$LATEST_PID" ]] || kill "$LATEST_PID" 2>/dev/null || true
   [[ -z "$LATEST_LOG" || ! -f "$LATEST_LOG" ]] || rm -f -- "$LATEST_LOG"
+  wait_firewall_async
   refresh_path
   print_summary "$code"
   [[ -z "$WORK_DIR" || ! -d "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
@@ -1214,10 +1274,12 @@ main() {
   run_step "Xác minh OpenClaw" verify_openclaw
   run_step "Cấu hình Control UI" configure_gateway
   run_step "Lưu thông tin Control UI" write_gateway_credentials
+  # Firewall chạy nền song song với cài/khởi động/kiểm tra Gateway.
+  start_firewall_async
   run_step "Cài Gateway service" install_gateway_service
   run_step "Khởi động Gateway" start_gateway_service
-  run_step "Mở port firewall" allow_gateway_firewall
   run_step "Xác minh Gateway" verify_gateway
+  wait_firewall_async
 }
 
 main
