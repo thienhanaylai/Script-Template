@@ -34,18 +34,16 @@ sau bước cài CLI.
 ## Sơ đồ quy trình cài đặt
 
 ```mermaid
-flowchart TD
-    A["Kiểm tra môi trường"] --> B["Cài curl nếu thiếu"]
-    B --> C["Kiểm tra Node.js"]
-    C --> D["Nâng Node LTS nếu cần"]
-    D --> E["Cài OpenClaw"]
-    E --> F["Cấu hình Gateway"]
-    F --> G["Cài Gateway service"]
-    G --> H["Khởi động Gateway (thử lại 3 lần)"]
-    H --> I["Mở port firewall"]
-    I --> J["Kiểm tra Control UI"]
-    J --> K["In tổng kết"]
+flowchart LR
+    A["1. Kiểm tra môi trường"] --> B["2. curl + Node.js<br/>24.22.1+ / 26.12.1+"]
+    B --> C["3. Tải và cài OpenClaw<br/>install.sh, npm, latest"]
+    C --> D["4. Cấu hình Gateway<br/>port, secret, allowedOrigins"]
+    D --> E["5. Service + firewall<br/>systemctl --user, TCP/port"]
+    E --> F["6. Xác minh và tổng kết<br/>Control UI, URL, mật khẩu"]
 ```
+
+Mỗi mục là một `run_step` trong `main()`; bước nào lỗi thì script dừng, in
+`Bước lỗi`, gợi ý khắc phục và 20 dòng log cuối.
 
 <a id="he-dieu-hanh"></a>
 
