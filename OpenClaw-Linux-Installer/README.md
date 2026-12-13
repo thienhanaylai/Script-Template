@@ -176,9 +176,10 @@ Cách an toàn nhất vẫn là HTTPS: Tailscale Serve (`openclaw gateway --tail
 hoặc reverse proxy có TLS, rồi khai báo origin `https://...` tương ứng.
 
 Với `lan`, script tự mở firewall (UFW hoặc firewalld) và kiểm tra lại bằng cách
-gọi Control UI qua chính IP LAN. Nếu vẫn không truy cập được, tổng kết ghi rõ
-`Truy cập UI: CHƯA truy cập được...` — thường là security group của nhà cung cấp
-hoặc firewall ngoài chặn port. Muốn tự mở tay hoặc quản lý riêng:
+gọi Control UI qua chính IP LAN. Nếu vẫn không truy cập được, log ghi
+`WARN ... nhiều khả năng firewall ngoài đang chặn TCP/<port>` — thường là security
+group của nhà cung cấp hoặc firewall ngoài chặn port. Muốn tự mở tay hoặc quản lý
+riêng:
 
 ```bash
 # Debian/Ubuntu

@@ -59,7 +59,6 @@ EXTRA_ORIGINS="${OPENCLAW_ALLOWED_ORIGINS:-}"
 ALLOW_INSECURE_UI="${OPENCLAW_ALLOW_INSECURE_UI:-0}"
 GATEWAY_ALLOWED_ORIGINS=()
 FIREWALL_NOTE=""
-EXTERNAL_NOTE=""
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -884,10 +883,8 @@ verify_gateway() {
   # Kiểm tra thêm qua IP LAN: loopback OK nhưng firewall/security group vẫn chặn.
   if [[ "$GATEWAY_BIND" != "loopback" && "$GATEWAY_HOST" != "127.0.0.1" ]]; then
     if curl -fsS --max-time 5 "http://${GATEWAY_HOST}:${GATEWAY_PORT}/" >/dev/null 2>&1; then
-      EXTERNAL_NOTE="truy cập được qua $GATEWAY_URL"
       log "INFO" "Control UI truy cập được qua ${GATEWAY_URL}."
     else
-      EXTERNAL_NOTE="CHƯA truy cập được qua $GATEWAY_URL; kiểm tra firewall/security group của nhà cung cấp cho TCP/${GATEWAY_PORT}"
       log "WARN" "Control UI mới phản hồi trên loopback; nhiều khả năng firewall ngoài đang chặn TCP/${GATEWAY_PORT}."
     fi
   fi
@@ -1000,25 +997,16 @@ print_summary() {
   fi
   printf 'HTTP port  : %s\n' "$GATEWAY_PORT"
   [[ -z "$FIREWALL_NOTE" ]] || printf 'Firewall   : %s\n' "$FIREWALL_NOTE"
+  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   if ((code == 0)); then
-    [[ -z "$EXTERNAL_NOTE" ]] || printf 'Truy cập UI: %s\n' "$EXTERNAL_NOTE"
+    # Chỉ giữ hướng dẫn truy cập và duyệt thiết bị; bỏ phần bảo mật/lưu ý cho gọn.
     if [[ "$GATEWAY_BIND" == loopback ]]; then
       printf 'Truy cập   : ssh -N -L %s:127.0.0.1:%s user@server\n' \
         "$GATEWAY_PORT" "$GATEWAY_PORT"
-    elif [[ "$ALLOW_INSECURE_UI" == "1" ]]; then
-      printf 'Bảo mật    : đã bật chế độ tương thích, tắt xác thực thiết bị cho LAN HTTP; dùng HTTPS/Tailscale khi mở ra Internet.\n'
     else
-      printf 'Bảo mật    : HTTP không mã hóa; chỉ mở port %s trong LAN tin cậy hoặc đặt sau HTTPS/Tailscale.\n' \
-        "$GATEWAY_PORT"
-    fi
-    if [[ "$GATEWAY_BIND" != loopback ]]; then
-      printf 'Ghép nối   : lần đầu mở UI: openclaw devices list && openclaw devices approve --latest\n'
-    fi
-    if ((EUID == 0)); then
-      printf 'Lưu ý      : OpenClaw đang chạy bằng root; nên cài lại bằng user thường khi dùng lâu dài.\n'
+      printf 'Ghép nối   : lần đầu mở UI, chạy: openclaw devices approve --latest\n'
     fi
   fi
-  printf 'Thời gian  : %s\n' "$(format_duration "$(( $(now_ms) - STARTED_AT ))")"
   printf 'Log        : %s\n' "$LOG_FILE"
   if ((${#STEP_TIMES[@]} > 0)); then
     printf 'Chi tiết   :\n'
