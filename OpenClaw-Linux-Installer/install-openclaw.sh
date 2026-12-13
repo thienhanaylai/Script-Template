@@ -4,6 +4,19 @@
 # Cài openclaw@latest bằng npm, không hỏi lựa chọn, không chạy onboarding,
 # cấu hình Gateway và cài Control UI service.
 #
+# Tối ưu tốc độ trong bản này:
+#   - Tải install.sh chính thức ở nền, song song với kiểm tra Node.js.
+#   - Hỏi phiên bản mới nhất trên npm ở nền, không chặn bước cài.
+#   - Node đã đạt chuẩn thì cài thẳng bằng npm, bỏ preamble của installer chính
+#     thức; lỗi thì quay lại installer chính thức (OPENCLAW_DIRECT_NPM=0 để tắt).
+#   - Bỏ --verify của installer chính thức vì script tự verify CLI + Control UI;
+#     đặt OPENCLAW_UPSTREAM_VERIFY=1 để bật lại.
+#   - Lần cài đầu tạo openclaw.json rỗng rồi ghi trực tiếp, bỏ một lần CLI (~5s).
+#   - apt-get update chỉ chạy một lần; đọc node/npm/openclaw --version một lần.
+#   - Mở firewall chạy nền, song song với cài/khởi động Gateway.
+#   - OPENCLAW_SKIP_IF_CURRENT=1: máy đã đúng bản mới nhất thì bỏ npm install,
+#     dùng lại systemd unit và chỉ restart.
+#
 #   curl -fsSL --proto '=https' --tlsv1.2 \
 #     https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/OpenClaw-Linux-Installer/install-openclaw.sh | bash
 #
@@ -59,6 +72,32 @@ EXTRA_ORIGINS="${OPENCLAW_ALLOWED_ORIGINS:-}"
 ALLOW_INSECURE_UI="${OPENCLAW_ALLOW_INSECURE_UI:-0}"
 GATEWAY_ALLOWED_ORIGINS=()
 FIREWALL_NOTE=""
+
+# --- Tối ưu tốc độ (bản thử nghiệm) ---
+# Cache kết quả apt-get update để pkg() không cập nhật lại nhiều lần.
+APT_UPDATED=0
+# Tải installer chính thức ở nền, song song với các bước kiểm tra Node/curl.
+DOWNLOAD_PID=""
+CURL_LOG=""
+# npm view openclaw version chạy nền từ bước kiểm tra Node.js.
+LATEST_PID=""
+LATEST_LOG=""
+# Phiên bản đọc 1 lần rồi dùng lại cho tổng kết (tránh gọi CLI lần nữa).
+NODE_VERSION_FULL=""
+NPM_VERSION_FULL=""
+OPENCLAW_VERSION_FULL=""
+# Bỏ --verify của installer chính thức: script đã tự verify CLI + Control UI.
+UPSTREAM_VERIFY="${OPENCLAW_UPSTREAM_VERIFY:-0}"
+# Node đã đạt chuẩn thì cài thẳng bằng npm, bỏ phần preamble của installer chính
+# thức; lỗi thì quay lại installer chính thức.
+DIRECT_NPM="${OPENCLAW_DIRECT_NPM:-1}"
+# Chạy lại trên máy đã cài đúng bản: bỏ npm install và dùng lại systemd unit.
+SKIP_IF_CURRENT="${OPENCLAW_SKIP_IF_CURRENT:-0}"
+GATEWAY_RESTART=0
+GATEWAY_UNIT_MARKER="$HOME/.openclaw/.installer-unit-version"
+# Firewall chạy nền song song với bước cài Gateway service.
+FIREWALL_PID=""
+FIREWALL_NOTE_FILE=""
 
 # Trạng thái dùng chung cho log, dọn dẹp và báo cáo lỗi.
 LOG_FILE=""
@@ -211,13 +250,21 @@ run_as_root() {
   fi
 }
 
+# Cập nhật danh sách gói đúng 1 lần cho cả lượt cài.
+apt_refresh() {
+  [[ "$APT_UPDATED" == "1" ]] && return 0
+  run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update ||
+    die "Không cập nhật được danh sách gói apt."
+  APT_UPDATED=1
+}
+
 # Cài (install) hoặc nâng cấp (upgrade) gói bằng package manager sẵn có.
 pkg() {
   local action="$1"
   shift
   local -a cmd
   if command -v apt-get >/dev/null 2>&1; then
-    run_as_root env DEBIAN_FRONTEND=noninteractive apt-get update
+    apt_refresh
     if [[ "$action" == install ]]; then
       cmd=(apt-get install -y)
     else
@@ -328,14 +375,38 @@ ensure_secure_node() {
 }
 
 # ===== 6. Tải installer chính thức =====
-# Tải install.sh của OpenClaw qua HTTPS, có retry/timeout, ghi SHA-256 vào log.
-download_installer() {
+# Bắt đầu tải install.sh ở nền ngay sau bước curl, song song với kiểm tra Node.js.
+start_installer_download() {
   WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-install.XXXXXXXX")"
   UPSTREAM="$WORK_DIR/openclaw-install.sh"
+  CURL_LOG="$WORK_DIR/curl.log"
 
-  log "INFO" "Tải installer từ openclaw.ai."
+  log "INFO" "Bắt đầu tải installer từ openclaw.ai ở nền."
   curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 120 \
-    --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh -o "$UPSTREAM"
+    --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh -o "$UPSTREAM" \
+    >/dev/null 2>"$CURL_LOG" &
+  DOWNLOAD_PID=$!
+}
+
+# Chờ tiến trình tải ở nền, rồi ghi SHA-256 vào log.
+download_installer() {
+  if [[ -z "$UPSTREAM" ]]; then
+    start_installer_download
+  fi
+
+  if [[ -n "$DOWNLOAD_PID" ]]; then
+    log "INFO" "Chờ tiến trình tải installer hoàn tất..."
+    if ! wait "$DOWNLOAD_PID"; then
+      DOWNLOAD_PID=""
+      if [[ -s "$CURL_LOG" ]]; then
+        printf '%s\n' '--- Lỗi tải installer (curl) ---' >&2
+        tail -n 20 "$CURL_LOG" | sed 's/^/  /' >&2
+      fi
+      die "Không tải được installer từ openclaw.ai."
+    fi
+    DOWNLOAD_PID=""
+    log "INFO" "Đã tải xong installer."
+  fi
 
   [[ -s "$UPSTREAM" ]] || die "Installer tải về bị rỗng."
   if command -v sha256sum >/dev/null 2>&1; then
@@ -362,22 +433,60 @@ stop_existing_gateway() {
   fi
 }
 
-# Cố định: npm, latest, verify, không prompt và không onboarding.
+# Cố định: npm, latest, không prompt và không onboarding.
 install_openclaw() {
-  local rc=0
+  local rc=0 t0=""
+  local -a args=(--install-method npm --version "$TARGET_VERSION" --no-prompt --no-onboard)
   stop_existing_gateway
   log "INFO" "Cài OpenClaw $TARGET_VERSION (không prompt, không onboarding)."
-  OPENCLAW_LATEST="$(openclaw_latest_version)"
+  OPENCLAW_LATEST="$(wait_latest_version)"
   [[ -z "$OPENCLAW_LATEST" ]] ||
     log "INFO" "OpenClaw mới nhất trên npm: $OPENCLAW_LATEST."
+
+  # Chạy lại trên máy đã đúng bản: bỏ hẳn npm install (phần tốn thời gian nhất).
+  if [[ "$SKIP_IF_CURRENT" == "1" ]] && command -v openclaw >/dev/null 2>&1; then
+    local current="" latest_num=""
+    current="$(version_number "$(openclaw --version 2>/dev/null || true)")"
+    latest_num="$(version_number "$OPENCLAW_LATEST")"
+    if [[ -n "$current" && -n "$latest_num" && "$current" == "$latest_num" ]]; then
+      log "INFO" "OpenClaw $current đã là bản mới nhất; bỏ bước cài npm."
+      return 0
+    fi
+  fi
+
+  # Node đã đạt chuẩn thì cài thẳng bằng npm (đúng lệnh mà installer chính thức
+  # chạy ở bước cuối) để bỏ phần dò OS/mật độ build tools/Node của nó.
+  # Lỗi bất kỳ thì quay lại installer chính thức, nên không mất tính năng.
+  if [[ "$DIRECT_NPM" == "1" ]] && command -v npm >/dev/null 2>&1 &&
+    node_status "$(node --version 2>/dev/null || true)"; then
+    log "INFO" "Node đã đạt chuẩn; cài trực tiếp: npm install -g openclaw@${TARGET_VERSION}."
+    t0="$(now_ms)"
+    set +e
+    npm_config_fund=false npm_config_audit=false npm_config_progress=false \
+      npm install -g --no-fund --no-audit --loglevel=error \
+      "openclaw@${TARGET_VERSION}" >"$WORK_DIR/npm-direct.log" 2>&1
+    rc=$?
+    set -e
+    mark_time "Cài OpenClaw: npm tải + cài" "$t0"
+    if ((rc == 0)); then
+      log "INFO" "npm đã cài xong openclaw@${TARGET_VERSION}."
+      return 0
+    fi
+    log "WARN" "npm cài trực tiếp lỗi (exit=$rc); quay lại installer chính thức."
+    tail -n 20 "$WORK_DIR/npm-direct.log" 2>/dev/null | sed 's/^/  /' || true
+  fi
+
+  # Installer chính thức tự chạy verify_installation (openclaw --version +
+  # gateway status/start). Script này đã tự verify CLI và Control UI nên bỏ
+  # --verify; đặt OPENCLAW_UPSTREAM_VERIFY=1 để bật lại.
+  if [[ "$UPSTREAM_VERIFY" == "1" ]]; then
+    args+=(--verify)
+  fi
+
   set +e
-  npm_config_fund=false npm_config_audit=false \
-    OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" \
-    --install-method npm \
-    --version "$TARGET_VERSION" \
-    --verify \
-    --no-prompt \
-    --no-onboard
+  npm_config_fund=false npm_config_audit=false npm_config_progress=false \
+    npm_config_update_notifier=false \
+    OPENCLAW_NO_PROMPT=1 OPENCLAW_NO_ONBOARD=1 bash "$UPSTREAM" "${args[@]}"
   rc=$?
   set -e
   if ((rc != 0)); then
@@ -419,17 +528,43 @@ verify_node() {
   command -v node >/dev/null 2>&1 || die "Không tìm thấy node sau cài đặt (đã kiểm tra \$HOME/.openclaw/tools/node/bin và npm prefix)."
 
   raw="$(node --version)"
+  NODE_VERSION_FULL="$raw"
   node_status "$raw" || status=$?
   case "${status:-0}" in
     0) log "INFO" "Node.js hợp lệ: $raw ($(command -v node))" ;;
     1) die "Node.js $raw chưa đạt mức vá bảo mật (24.22.1+ hoặc 26.12.1+)." ;;
     *) die "Node.js $raw không thuộc dòng LTS được OpenClaw hỗ trợ." ;;
   esac
+
+  # Đọc 1 lần cho tổng kết để không phải gọi npm lần nữa.
+  if [[ -z "$NPM_VERSION_FULL" ]] && command -v npm >/dev/null 2>&1; then
+    NPM_VERSION_FULL="$(npm --version 2>/dev/null || true)"
+  fi
 }
 
 # Phiên bản openclaw mới nhất trên npm (nếu đọc được).
 openclaw_latest_version() {
   timeout 30 npm view openclaw version 2>/dev/null | tail -n 1 | tr -d '\r' || true
+}
+
+# Chạy npm view ở nền để bước cài OpenClaw không phải chờ.
+start_latest_lookup() {
+  command -v npm >/dev/null 2>&1 || return 0
+  LATEST_LOG="$(mktemp "${TMPDIR:-/tmp}/openclaw-latest.XXXXXXXX")"
+  (timeout 30 npm view openclaw version 2>/dev/null | tail -n 1 | tr -d '\r' >"$LATEST_LOG") &
+  LATEST_PID=$!
+}
+
+# Đọc kết quả npm view chạy nền; hết hạn thì hỏi lại trực tiếp.
+wait_latest_version() {
+  local ver=""
+  if [[ -n "$LATEST_PID" ]]; then
+    wait "$LATEST_PID" 2>/dev/null || true
+    LATEST_PID=""
+    [[ -s "$LATEST_LOG" ]] && ver="$(head -n 1 "$LATEST_LOG")"
+  fi
+  [[ -n "$ver" ]] || ver="$(openclaw_latest_version)"
+  printf '%s' "$ver"
 }
 
 # Tách x.y.z khỏi chuỗi phiên bản: "OpenClaw 1.2.3 (abc)" -> "1.2.3".
@@ -445,6 +580,7 @@ verify_openclaw() {
   command -v openclaw >/dev/null 2>&1 || die "Không tìm thấy lệnh openclaw sau cài đặt."
 
   version="$(openclaw --version)"
+  OPENCLAW_VERSION_FULL="$version"
   [[ -n "$version" ]] || die "Lệnh openclaw --version không trả về kết quả."
   [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="$(openclaw_latest_version)"
   [[ -n "$OPENCLAW_LATEST" ]] || OPENCLAW_LATEST="không kiểm tra được"
@@ -592,9 +728,12 @@ configure_gateway() {
     log "WARN" "HTTP LAN không có WebCrypto: đã tắt xác thực thiết bị (OPENCLAW_ALLOW_INSECURE_UI=0 để giữ). Dùng HTTPS/Tailscale nếu mở ra Internet."
   fi
   if [[ ! -f "$HOME/.openclaw/openclaw.json" ]]; then
-    # Lần cài đầu chưa có file; một lệnh CLI tạo file với giá trị mặc định.
-    log "INFO" "Chưa có openclaw.json; tạo bằng openclaw config set."
-    openclaw config set gateway.mode local
+    # Lần cài đầu: tạo file rỗng rồi ghi trực tiếp, bỏ một lần khởi động CLI
+    # (~5 giây). Nếu bước sau lỗi, nhánh fallback vẫn tạo lại bằng CLI.
+    log "INFO" "Chưa có openclaw.json; tạo file cấu hình rỗng."
+    mkdir -p "$HOME/.openclaw"
+    printf '{}\n' >"$HOME/.openclaw/openclaw.json" ||
+      log "WARN" "Không tạo được openclaw.json; sẽ dùng openclaw config set."
   fi
   if apply_gateway_config_json && openclaw config validate; then
     log "INFO" "Đã ghi cấu hình Gateway vào openclaw.json."
@@ -746,6 +885,7 @@ gateway_service_diagnostics() {
 
 # Cài Gateway service theo cơ chế chính thức của OpenClaw.
 install_gateway_service() {
+  local t0=""
   export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
   # Phiên SSH thường không có DBUS_SESSION_BUS_ADDRESS; thiếu nó thì systemctl --user
   # báo "Failed to connect to bus" và Gateway không cài được.
@@ -759,8 +899,23 @@ install_gateway_service() {
     run_as_root loginctl enable-linger "$(id -un)" >/dev/null 2>&1 ||
       log "WARN" "Không bật được linger; Gateway có thể dừng khi đóng phiên SSH."
   fi
+  # Dùng lại unit đã tạo bởi đúng phiên bản OpenClaw đang cài: bỏ 6-12 giây CLI.
+  if [[ "$SKIP_IF_CURRENT" == "1" && -n "$OPENCLAW_VERSION_FULL" && -r "$GATEWAY_UNIT_MARKER" ]] &&
+    compgen -G "$HOME/.config/systemd/user/openclaw*.service" >/dev/null; then
+    local marker=""
+    marker="$(cat "$GATEWAY_UNIT_MARKER" 2>/dev/null || true)"
+    if [[ "$marker" == "$OPENCLAW_VERSION_FULL" ]]; then
+      log "INFO" "Dùng lại Gateway service đã tạo cho $marker."
+      GATEWAY_RESTART=1
+      return 0
+    fi
+  fi
+
+  t0="$(now_ms)"
   openclaw gateway install --force ||
     die "Không cài được Gateway service. Kiểm tra systemd user và XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR."
+  mark_time "Gateway: cài service" "$t0"
+  printf '%s\n' "$OPENCLAW_VERSION_FULL" >"$GATEWAY_UNIT_MARKER" 2>/dev/null || true
   systemctl --user daemon-reload >/dev/null 2>&1 || true
 }
 
@@ -777,11 +932,14 @@ start_gateway_service() {
     units="$(systemctl --user list-unit-files 'openclaw*' 2>/dev/null || true)"
   fi
   if [[ "$units" == *openclaw* ]]; then
-    if systemctl --user start 'openclaw*'; then
-      log "INFO" "Đã start Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
+    # Dùng lại unit đã có: restart để nạp config mới thay vì start (no-op).
+    local action="start"
+    [[ "$GATEWAY_RESTART" == "1" ]] && action="restart"
+    if systemctl --user "$action" 'openclaw*'; then
+      log "INFO" "Đã $action Gateway qua systemd; chờ sẵn sàng ở bước xác minh."
       return 0
     fi
-    log "WARN" "systemctl --user start thất bại; thử openclaw gateway start."
+    log "WARN" "systemctl --user $action thất bại; thử openclaw gateway start."
   fi
 
   while ((attempt <= 3)); do
@@ -852,19 +1010,44 @@ allow_gateway_firewall() {
   log "INFO" "${FIREWALL_NOTE}."
 }
 
+# Mở firewall ở nền để chạy song song với bước cài/khởi động Gateway.
+start_firewall_async() {
+  FIREWALL_NOTE_FILE="$(mktemp "${TMPDIR:-/tmp}/openclaw-firewall.XXXXXX")"
+  (
+    allow_gateway_firewall
+    printf '%s' "$FIREWALL_NOTE" >"$FIREWALL_NOTE_FILE"
+  ) &
+  FIREWALL_PID=$!
+}
+
+# Chờ firewall nền xong và lấy lại ghi chú cho phần tổng kết.
+wait_firewall_async() {
+  [[ -n "$FIREWALL_PID" ]] || return 0
+  wait "$FIREWALL_PID" 2>/dev/null || true
+  FIREWALL_PID=""
+  if [[ -s "$FIREWALL_NOTE_FILE" ]]; then
+    FIREWALL_NOTE="$(cat "$FIREWALL_NOTE_FILE")"
+  fi
+  rm -f -- "$FIREWALL_NOTE_FILE"
+  FIREWALL_NOTE_FILE=""
+}
+
 # Chờ Control UI trả lời HTTP để xác nhận Gateway đã sẵn sàng.
 verify_gateway() {
-  local ok=0 i
-  for i in {1..60}; do
+  local ok=0 i t0
+  # 20 lần đầu chờ 0.5 giây (Gateway thường sẵn sàng sau ~1-2 giây).
+  t0="$(now_ms)"
+  for i in {1..70}; do
     if curl -fsS --max-time 3 "http://127.0.0.1:${GATEWAY_PORT}/" >/dev/null 2>&1; then
       ok=1
       break
     fi
     if ((i % 15 == 0)); then
-      log "INFO" "Đang chờ Control UI phản hồi (${i}s)..."
+      log "INFO" "Đang chờ Control UI phản hồi (lần thử ${i})..."
     fi
-    sleep 1
+    if ((i <= 20)); then sleep 0.5; else sleep 1; fi
   done
+  mark_time "Gateway: chờ Control UI" "$t0"
   if ((ok == 0)); then
     gateway_service_diagnostics
     die "Control UI chưa phản hồi sau 60 giây; kiểm tra: openclaw gateway status."
@@ -910,6 +1093,12 @@ run_step() {
     log "ERROR" "$name thất bại: exit=$code ($(format_duration "$elapsed"))"
     return "$code"
   fi
+}
+
+# Ghi thời gian của bước con vào danh sách Chi tiết mà không đổi LAST_STEP.
+mark_time() {
+  local name="$1" start="$2"
+  STEP_TIMES+=("$name|$(( $(now_ms) - start ))")
 }
 
 # ===== 10. Chẩn đoán lỗi và báo cáo =====
@@ -972,7 +1161,7 @@ print_summary() {
   local code="$1" status item oc_ver oc_note=""
   if ((code == 0)); then status="THÀNH CÔNG"; else status="THẤT BẠI (exit=$code)"; fi
 
-  oc_ver="$(openclaw_version_short "$(ver_or openclaw openclaw --version)")"
+  oc_ver="$(openclaw_version_short "${OPENCLAW_VERSION_FULL:-$(ver_or openclaw openclaw --version)}")"
   if [[ -n "$OPENCLAW_LATEST" && "$OPENCLAW_LATEST" != "không kiểm tra được" ]]; then
     if [[ "$oc_ver" == "$OPENCLAW_LATEST" ]]; then
       oc_note=" (mới nhất)"
@@ -984,8 +1173,8 @@ print_summary() {
   printf '\n%s\n' '=========== KẾT QUẢ CÀI ĐẶT (OpenClaw) ==========='
   printf 'Trạng thái : %s\n' "$status"
   printf 'Hệ điều hành: %s (%s)\n' "$(os_name)" "$(uname -m)"
-  printf 'Node.js    : %s\n' "$(ver_or node node --version)"
-  printf 'npm        : %s\n' "$(ver_or npm npm --version)"
+  printf 'Node.js    : %s\n' "${NODE_VERSION_FULL:-$(ver_or node node --version)}"
+  printf 'npm        : %s\n' "${NPM_VERSION_FULL:-$(ver_or npm npm --version)}"
   printf 'OpenClaw   : %s%s\n' "$oc_ver" "$oc_note"
   # URL, tài khoản, mật khẩu và file credentials đặt liền nhau để dễ lấy tự động.
   [[ -z "$GATEWAY_URL" ]] || printf 'Control UI : %s\n' "$GATEWAY_URL"
@@ -1040,6 +1229,11 @@ on_exit() {
   local code=$?
   set +e
   trap - ERR EXIT
+  # Dừng tiến trình tải/lookup còn chạy và xoá file tạm của chúng.
+  [[ -z "$DOWNLOAD_PID" ]] || kill "$DOWNLOAD_PID" 2>/dev/null || true
+  [[ -z "$LATEST_PID" ]] || kill "$LATEST_PID" 2>/dev/null || true
+  [[ -z "$LATEST_LOG" || ! -f "$LATEST_LOG" ]] || rm -f -- "$LATEST_LOG"
+  wait_firewall_async
   refresh_path
   print_summary "$code"
   [[ -z "$WORK_DIR" || ! -d "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
@@ -1064,7 +1258,10 @@ main() {
 
   run_step "Kiểm tra môi trường" preflight_environment
   run_step "Chuẩn bị curl" install_curl
+  # Tối ưu: tải installer ở nền ngay từ đây, song song với kiểm tra Node.js.
+  run_step "Bắt đầu tải installer" start_installer_download
   run_step "Kiểm tra Node.js" ensure_secure_node
+  start_latest_lookup
   run_step "Tải installer OpenClaw" download_installer
   run_step "Cài OpenClaw" install_openclaw
 
@@ -1073,10 +1270,12 @@ main() {
   run_step "Xác minh OpenClaw" verify_openclaw
   run_step "Cấu hình Control UI" configure_gateway
   run_step "Lưu thông tin Control UI" write_gateway_credentials
+  # Firewall chạy nền song song với cài/khởi động/kiểm tra Gateway.
+  start_firewall_async
   run_step "Cài Gateway service" install_gateway_service
   run_step "Khởi động Gateway" start_gateway_service
-  run_step "Mở port firewall" allow_gateway_firewall
   run_step "Xác minh Gateway" verify_gateway
+  wait_firewall_async
 }
 
 main

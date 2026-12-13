@@ -35,15 +35,17 @@ sau bước cài CLI.
 
 ```mermaid
 flowchart LR
-    A["1. Kiểm tra môi trường"] --> B["2. curl + Node.js<br/>24.22.1+ / 26.12.1+"]
-    B --> C["3. Tải và cài OpenClaw<br/>install.sh, npm, latest"]
+    A["1. Kiểm tra môi trường"] --> B["2. curl + Node.js<br/>tải install.sh ở nền"]
+    B --> C["3. Cài OpenClaw<br/>npm trực tiếp, fallback install.sh"]
     C --> D["4. Cấu hình Gateway<br/>port, secret, allowedOrigins"]
-    D --> E["5. Service + firewall<br/>systemctl --user, TCP/port"]
-    E --> F["6. Xác minh và tổng kết<br/>Control UI, URL, mật khẩu"]
+    D --> E["5. Service + firewall<br/>chạy song song, systemctl --user"]
+    E --> F["6. Xác minh + tổng kết<br/>Control UI, URL, mật khẩu"]
 ```
 
-Mỗi mục là một `run_step` trong `main()`; bước nào lỗi thì script dừng, in
-`Bước lỗi`, gợi ý khắc phục và 20 dòng log cuối.
+Mỗi mục là một nhóm `run_step` trong `main()`; bước nào lỗi thì script dừng, in
+`Bước lỗi`, gợi ý khắc phục và 20 dòng log cuối. Khối `Chi tiết` trong tổng kết
+ghi thời gian từng bước, gồm cả thời gian npm tải/cài, cài Gateway service và
+chờ Control UI.
 
 <a id="he-dieu-hanh"></a>
 
@@ -100,6 +102,17 @@ Gateway có thể đổi bằng biến môi trường:
 - Dùng lại Gateway password đã lưu; nếu chưa có thì tạo mật khẩu ngẫu nhiên.
 - In URL Control UI, thông tin operator và password sau khi cài.
 - Tự lưu log vào thư mục mặc định.
+- Tối ưu tốc độ: tải `install.sh` và hỏi bản npm ở nền, cài thẳng bằng npm khi
+  Node đã đạt chuẩn, mở firewall song song với khởi động Gateway.
+
+Biến môi trường hữu ích:
+
+- `OPENCLAW_DIRECT_NPM=0` — luôn dùng installer chính thức thay vì `npm install`.
+- `OPENCLAW_UPSTREAM_VERIFY=1` — bật lại `--verify` của installer chính thức.
+- `OPENCLAW_SKIP_IF_CURRENT=1` — chạy lại trên máy đã đúng bản: bỏ npm install,
+  dùng lại systemd unit và chỉ restart Gateway.
+- `OPENCLAW_GATEWAY_PORT`, `OPENCLAW_GATEWAY_BIND`, `OPENCLAW_PUBLIC_HOST`,
+  `OPENCLAW_ALLOWED_ORIGINS`, `OPENCLAW_OPEN_FIREWALL` — cấu hình Gateway.
 
 > OpenClaw Control UI không có tài khoản admin/password như Nextcloud. Nó dùng
 > Gateway token hoặc password; dòng `Tài khoản` trong kết quả chỉ giải thích
