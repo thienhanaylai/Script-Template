@@ -43,6 +43,10 @@ _state/frecency.jsonl
 # Empty directories recreated by OpenCode at runtime
 plugin/
 
+# Local-only notes / exported session
+.commandcode/
+openclaw-and-node-js-installer-script-fork-1-2026-12-15.md
+
 # OS files
 .DS_Store
 Thumbs.db

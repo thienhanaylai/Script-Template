@@ -788,6 +788,20 @@ MariaDB + Redis) nhưng đặt S3 làm **primary storage**: script ghi khối
 `objectstore` vào `config/config.php` **trước** khi chạy `occ maintenance:install`,
 nên toàn bộ file của người dùng nằm trên bucket ngay từ đầu.
 
+Chạy một lệnh và nhập cấu hình S3 từng phần (giống `install-nextcloud-s3.sh`):
+
+```bash
+curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhanaylai/Script-Template/main/Nextcloud-Linux-Installer/install-nextcloud-lemp-s3.sh | bash
+```
+
+Script sẽ hỏi lần lượt: loại S3 (Amazon hoặc S3 compatible), API endpoint /
+region / HTTPS / port (với S3 compatible), bucket, access key, secret key,
+addressing model (path-style, có ví dụ URL theo bucket thật), signature version
+(v4/v2), tự tạo bucket. Sau đó script test kết nối và quyền ghi S3 bằng AWS SDK
+có sẵn trong Nextcloud; sai thì cho nhập lại, chỉ tạo config/admin khi test đạt.
+
+Hoặc truyền biến môi trường (bỏ qua câu hỏi tương ứng):
+
 ```bash
 export NEXTCLOUD_S3_BUCKET='my-bucket'
 export NEXTCLOUD_S3_ACCESS_KEY='AKIA...'
@@ -821,9 +835,9 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 
 | Biến | Bắt buộc | Mặc định | Ý nghĩa |
 |---|---|---|---|
-| `NEXTCLOUD_S3_BUCKET` | có | — | Tên bucket (chữ, số, `.`, `_`, `-`) |
-| `NEXTCLOUD_S3_ACCESS_KEY` | có | — | Access key (nhận thêm `NEXTCLOUD_S3_KEY`) |
-| `NEXTCLOUD_S3_SECRET_KEY` | có | — | Secret key (nhận thêm `NEXTCLOUD_S3_SECRET`) |
+| `NEXTCLOUD_S3_BUCKET` | khi không tương tác | — | Tên bucket (3-63 ký tự, chữ thường, số, `.`, `-`; không dùng `_`) |
+| `NEXTCLOUD_S3_ACCESS_KEY` | khi không tương tác | — | Access key (nhận thêm `NEXTCLOUD_S3_KEY`) |
+| `NEXTCLOUD_S3_SECRET_KEY` | khi không tương tác | — | Secret key (nhận thêm `NEXTCLOUD_S3_SECRET`) |
 | `NEXTCLOUD_S3_HOSTNAME` | không | `s3.amazonaws.com` | Endpoint, **không** kèm `https://` (nhận thêm `NEXTCLOUD_S3_ENDPOINT`) |
 | `NEXTCLOUD_S3_REGION` | không | `eu-west-1` | Region của bucket |
 | `NEXTCLOUD_S3_PORT` | không | theo `USE_SSL` | Cổng endpoint |
@@ -831,6 +845,12 @@ curl -fsSL --proto '=https' --tlsv1.2 https://raw.githubusercontent.com/thienhan
 | `NEXTCLOUD_S3_PATH_STYLE` | không | `false` | `1/true` cho MinIO, Ceph và phần lớn S3 self-host |
 | `NEXTCLOUD_S3_AUTOCREATE` | không | `true` | Cho Nextcloud tự tạo bucket nếu chưa có |
 | `NEXTCLOUD_S3_SIGNATURE` | không | `v4` | `v2` cho storage cũ chỉ hỗ trợ signature v2 |
+| `NEXTCLOUD_S3_NONINTERACTIVE` | không | `0` | `1` để không hỏi; khi đó phải truyền đủ bucket/access/secret |
+
+Khi chỉ truyền một phần biến, script vẫn hỏi các giá trị còn thiếu và hiển thị
+giá trị đã lấy từ biến môi trường. Chạy không có terminal (CI/SSH không TTY) hoặc
+đặt `NEXTCLOUD_S3_NONINTERACTIVE=1` mà thiếu biến bắt buộc thì script dừng với
+thông báo rõ.
 
 Các biến LEMP khác (`NEXTCLOUD_ADMIN_USER`, `NEXTCLOUD_ADMIN_PASS`,
 `NEXTCLOUD_HTTP_PORT`, `NEXTCLOUD_LEMP_DIR`, `NEXTCLOUD_LEMP_DB_*`) dùng giống
@@ -841,7 +861,11 @@ Các biến LEMP khác (`NEXTCLOUD_ADMIN_USER`, `NEXTCLOUD_ADMIN_PASS`,
 Thêm một bước **“Tạo config S3 Primary”** giữa bước Nginx và bước cài Nextcloud:
 
 1. Kiểm tra `config/config.php` chưa tồn tại (không ghi đè instance đang chạy).
-2. Tạo `config/config.php` tối thiểu với `instanceid`, `passwordsalt`, `secret`,
+2. Chuẩn bị cấu hình S3: đọc biến môi trường hoặc hỏi tương tác từng phần.
+3. Test kết nối S3 bằng AWS SDK có sẵn trong Nextcloud (`HeadBucket`, kiểm tra
+   bucket trống, region nếu có, ghi/xoá object test). Test lỗi thì hỏi lại cấu
+   hình (khi có terminal) thay vì dừng ngay.
+4. Tạo `config/config.php` tối thiểu với `instanceid`, `passwordsalt`, `secret`,
    `trusted_domains`, `datadirectory` và khối `objectstore`:
 
 ```php
@@ -863,8 +887,8 @@ Thêm một bước **“Tạo config S3 Primary”** giữa bước Nginx và b
 ],
 ```
 
-3. `php -l` kiểm tra cú pháp, đặt chủ sở hữu web user, quyền `0640`.
-4. Chạy `occ maintenance:install` như bản local, sau đó xác minh lại
+5. `php -l` kiểm tra cú pháp, đặt chủ sở hữu web user, quyền `0640`.
+6. Chạy `occ maintenance:install` như bản local, sau đó xác minh lại
    `objectstore.class` và `bucket` bằng cách include `config.php` — lệch thì dừng
    ngay kèm output.
 
@@ -888,7 +912,8 @@ sudo tail -n 100 /var/www/nextcloud/data/nextcloud.log
 
 Lưu ý:
 
-- Bucket phải trống; script không dọn dữ liệu cũ trong bucket.
+- Bucket phải trống; script test và từ chối bucket đã có object, không dọn dữ liệu cũ.
+- Tên bucket theo chuẩn AWS: 3-63 ký tự, chữ thường, số, `.`, `-`; không dùng `_`.
 - `NEXTCLOUD_S3_REGION` nên đặt đúng; Nextcloud mặc định `eu-west-1` nếu bỏ trống.
 - Với MinIO/Ceph thường phải bật `NEXTCLOUD_S3_PATH_STYLE=1`, nếu không sẽ lỗi
   `SignatureDoesNotMatch` hoặc `NoSuchBucket`.
