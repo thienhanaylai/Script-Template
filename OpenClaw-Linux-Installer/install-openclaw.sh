@@ -1241,6 +1241,9 @@ on_exit() {
 }
 
 # Luồng chính: log → preflight → curl → Node → tải → cài → xác minh.
+# Luồng theo sơ đồ: kiểm tra môi trường → curl/Node và tải nền → cài OpenClaw
+# → cấu hình Gateway → service/firewall song song → xác minh và tổng kết.
+# Ghép nối trình duyệt vẫn duyệt tay; các bước con ghi thời gian vào STEP_TIMES.
 main() {
   [[ -n "${HOME:-}" ]] || {
     printf 'Lỗi: HOME chưa được thiết lập.\n' >&2

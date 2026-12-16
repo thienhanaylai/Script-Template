@@ -5,7 +5,8 @@
 #
 # Khác với install-nextcloud-lemp.sh:
 #   - Dữ liệu chính nằm trong bucket S3 (objectstore), không dùng local data.
-#   - Bắt buộc nhập thông tin S3 qua biến môi trường; bucket phải còn trống.
+#   - Nhận cấu hình S3 qua biến môi trường; thiếu thì hỏi qua terminal.
+#   - Bucket phải còn trống; NEXTCLOUD_S3_NONINTERACTIVE=1 để không hỏi.
 #   - Không hỗ trợ chuyển instance đang chạy từ local sang S3 Primary.
 #
 #   NEXTCLOUD_S3_BUCKET=... NEXTCLOUD_S3_ACCESS_KEY=... NEXTCLOUD_S3_SECRET_KEY=... \
@@ -344,7 +345,81 @@ check_space() {
   log "INFO" "${label}: còn khoảng ${mb} MB."
 }
 
-# Kiểm tra cấu hình S3 Primary (biến môi trường).
+# Hỏi giá trị còn thiếu qua /dev/tty, không đọc stdin của curl | bash.
+# Secret được nhập ẩn và không đi qua tee/file log của installer.
+ask_s3_value() {
+  local name="$1" label="$2" default="${3:-}" secret="${4:-0}" value=""
+  [[ -z "${!name}" ]] || return 0
+  while :; do
+    printf '%s%s: ' "$label" "${default:+ [$default]}" >&4
+    if [[ "$secret" == 1 ]]; then
+      IFS= read -r -s value <&3 || die "Đã hủy nhập cấu hình S3."
+      printf '\n' >&4
+    else
+      IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+    fi
+    value="${value:-$default}"
+    [[ -n "$value" ]] && break
+    printf 'Giá trị không được để trống.\n' >&4
+  done
+  printf -v "$name" '%s' "$value"
+}
+
+# Chỉ hỏi khi thiếu bucket/key/secret; cấu hình sẵn đầy đủ vẫn chạy tự động.
+prompt_s3_primary() {
+  [[ -z "$S3_BUCKET" || -z "$S3_ACCESS_KEY" || -z "$S3_SECRET_KEY" ]] || return 0
+  case "${NEXTCLOUD_S3_NONINTERACTIVE:-0}" in
+    1 | true | yes | on) return 0 ;;
+  esac
+  { exec 3</dev/tty; } 2>/dev/null || return 0
+  { exec 4>/dev/tty; } 2>/dev/null || { exec 3<&-; return 0; }
+  local provider="" choice="" value=""
+  printf '\nCấu hình S3 Primary Storage\nBucket phải mới và hoàn toàn trống.\n' >&4
+  if [[ -z "$S3_HOSTNAME" ]]; then
+    while :; do
+      printf 'Loại S3: 1) Amazon S3  2) S3 compatible (MinIO/Ceph/R2/khác) [1]: ' >&4
+      IFS= read -r choice <&3 || die "Đã hủy nhập cấu hình S3."
+      case "${choice:-1}" in
+        1) provider=amazon; break ;;
+        2) provider=custom; break ;;
+        *) printf 'Nhập 1 hoặc 2.\n' >&4 ;;
+      esac
+    done
+  else
+    provider=custom
+  fi
+  if [[ "$provider" == custom ]]; then
+    ask_s3_value S3_HOSTNAME 'S3 hostname (không kèm https:// hoặc đường dẫn)'
+    ask_s3_value S3_REGION 'Region' 'us-east-1'
+  else
+    ask_s3_value S3_REGION 'Region Amazon' 'eu-west-1'
+  fi
+  ask_s3_value S3_BUCKET 'Bucket'
+  ask_s3_value S3_ACCESS_KEY 'Access key' '' 1
+  ask_s3_value S3_SECRET_KEY 'Secret key' '' 1
+  # Giữ giá trị từ env; chỉ hỏi các tùy chọn chưa khai báo.
+  if [[ "$provider" == custom ]]; then
+    if [[ -z "${NEXTCLOUD_S3_PORT:-}" ]]; then
+      printf 'Port (Enter = mặc định theo SSL): ' >&4
+      IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+      S3_PORT="$value"
+    fi
+    if [[ -z "${NEXTCLOUD_S3_USE_SSL:-}" ]]; then
+      printf 'Dùng SSL? true/false [true]: ' >&4
+      IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+      S3_USE_SSL="${value:-true}"
+    fi
+    if [[ -z "${NEXTCLOUD_S3_PATH_STYLE:-}" ]]; then
+      printf 'Dùng path-style? true/false [true]: ' >&4
+      IFS= read -r value <&3 || die "Đã hủy nhập cấu hình S3."
+      S3_PATH_STYLE="${value:-true}"
+    fi
+  fi
+  exec 3<&-
+  exec 4>&-
+}
+
+# Kiểm tra cấu hình S3 Primary trước khi cài package hoặc tạo database.
 validate_s3_primary() {
   local missing=()
 
@@ -425,10 +500,11 @@ preflight_environment() {
     die "NEXTCLOUD_ADMIN_PASS phải có ít nhất 8 ký tự."
   fi
 
-  validate_s3_primary
-
   [[ ! -f "$NC_DIR/config/config.php" ]] ||
     die "Nextcloud đã được cài tại $NC_DIR. Script này chỉ dùng cho cài mới."
+
+  prompt_s3_primary
+  validate_s3_primary
 }
 
 # ===== 6. Cài package =====

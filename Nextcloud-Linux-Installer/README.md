@@ -788,6 +788,15 @@ MariaDB + Redis) nhưng đặt S3 làm **primary storage**: script ghi khối
 `objectstore` vào `config/config.php` **trước** khi chạy `occ maintenance:install`,
 nên toàn bộ file của người dùng nằm trên bucket ngay từ đầu.
 
+Nếu thiếu bucket, access key hoặc secret key, script hỏi cấu hình qua terminal
+(kể cả khi chạy `curl | bash`): loại S3, region, bucket và key; S3-compatible
+có thêm hostname, port, SSL và path-style. Access/secret key được nhập ẩn,
+không in vào log. Các giá trị đã khai báo được giữ nguyên.
+
+Nếu đã khai báo đủ ba giá trị bắt buộc, script không hỏi lại. Trong CI/headless,
+đặt `NEXTCLOUD_S3_NONINTERACTIVE=1`; thiếu cấu hình sẽ báo lỗi trước khi cài gói.
+Hostname nhập không kèm `https://` hoặc đường dẫn. Bucket phải mới và trống.
+
 ```bash
 export NEXTCLOUD_S3_BUCKET='my-bucket'
 export NEXTCLOUD_S3_ACCESS_KEY='AKIA...'

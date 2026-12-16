@@ -1743,6 +1743,9 @@ on_exit() {
 }
 
 # ===== 16. Luồng chính =====
+# Luồng theo sơ đồ: kiểm tra môi trường → package/PHP/database → tải Nextcloud
+# → Nginx/PHP-FPM → cài bằng occ → cache/cron/storage → firewall → xác minh.
+# Mỗi run_step ghi thời gian; lỗi dừng cài và in chẩn đoán trong tổng kết.
 main() {
   [[ -n "${HOME:-}" ]] || {
     printf 'Lỗi: HOME chưa được thiết lập.\n' >&2
