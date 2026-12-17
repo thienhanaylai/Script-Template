@@ -1582,6 +1582,24 @@ export ở nơi khác cho tới khi chắc chắn.
 - Chỉ một máy được dùng bucket S3 tại một thời điểm.
 - Nếu không có SSH, dùng web console của nhà cung cấp cho cả hai máy.
 
+## Truy cập qua Cloudflare: trang đăng nhập không hiện đầy đủ
+
+Nếu tên miền Nextcloud được proxy qua Cloudflare và trang chỉ hiện logo, hình nền
+nhưng không hiện form đăng nhập, **Rocket Loader** có thể đang can thiệp vào
+JavaScript và xung đột với Content Security Policy (CSP) của Nextcloud. Đây là
+một nguyên nhân cần kiểm tra, không phải kết luận cho mọi lỗi tương tự.
+
+1. Mở Developer Tools của trình duyệt, xem **Console** và **Network** để tìm lỗi
+   CSP hoặc JavaScript bị chặn, tải lỗi.
+2. Trong Cloudflare Dashboard, chọn website → **Speed** → **Optimization** →
+   **Content Optimization**, tắt **Rocket Loader**. Vị trí mục có thể khác tùy
+   giao diện Cloudflare.
+3. Tải lại trang bằng cửa sổ riêng tư hoặc xóa cache trình duyệt và Cloudflare
+   nếu cần, rồi kiểm tra lại form đăng nhập.
+4. Nếu vẫn lỗi, kiểm tra các thông báo Console/Network khác, cấu hình HTTPS,
+   reverse proxy và `trusted_domains` của Nextcloud. Không nên nới lỏng hoặc tắt
+   CSP chỉ để khắc phục hiện tượng này.
+
 <a id="bien-moi-truong"></a>
 
 ## Tùy chọn qua biến môi trường
